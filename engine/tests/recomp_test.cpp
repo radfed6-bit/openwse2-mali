@@ -10878,7 +10878,7 @@ int run_recomp_suite(const char* fixture_path) {
         s.teb = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(teb));
         auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
         auto W = [&](const char* name, std::initializer_list<std::uint64_t> args) {
-            return call(rt, s, "WS2_32.dll", name, args);
+            return u32_test::call(rt, s, "WS2_32.dll", name, args);
         };
 
         alignas(8) std::uint8_t wsa[408]{};
@@ -10997,7 +10997,7 @@ int run_recomp_suite(const char* fixture_path) {
         });
 
         auto H = [&](const char* name, std::initializer_list<std::uint64_t> args) {
-            return call(rt, s, "WINHTTP.dll", name, args);
+            return u32_test::call(rt, s, "WINHTTP.dll", name, args);
         };
         const std::u16string ua = u"WSE2-Test";
         const std::u16string host_w = u"127.0.0.1";
@@ -11023,8 +11023,8 @@ int run_recomp_suite(const char* fixture_path) {
         H("WinHttpCloseHandle", {hs});
 
         const std::string dl_url = "http://127.0.0.1:" + std::to_string(srv_port) + "/map.sco";
-        expect(call(rt, s, "urlmon.dll", "URLDownloadToFileA",
-                    {0, va(dl_url.c_str()), va("C:\\WSE2\\Modules\\NW\\map.sco"), 0, 0}) == 0 &&
+        expect(u32_test::call(rt, s, "urlmon.dll", "URLDownloadToFileA",
+                              {0, va(dl_url.c_str()), va("C:\\WSE2\\Modules\\NW\\map.sco"), 0, 0}) == 0 &&
                    fastdl_files.count("C:\\WSE2\\Modules\\NW\\map.sco") == 1U &&
                    std::string(fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].begin(),
                                fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].end()) == "fastdl-map01",
@@ -11109,15 +11109,15 @@ int run_recomp_suite(const char* fixture_path) {
         // 3. Napoleonic Wars controls detection & multiplayer Team Chat (Y)
         {
             wse::platform::MemoryVfs vfs;
-            vfs.add_text("Modules/Napoleonic Wars/module.ini",
-                         "can_crouch = 1\nuse_advanced_formation = 1\nuse_crossbow_as_firearm = 1\nuse_phased_reload = 1\n");
-            vfs.add_text("Modules/Napoleonic Wars/presentations.txt",
-                         "prsnt_multiplayer_cannon_crosshair 0 0 0\nprsnt_multiplayer_music 0 0 0\nprsnt_new_order_stuff 0 0 0\n");
-            vfs.add_text("Modules/Napoleonic Wars/strings.txt",
-                         "str_fire_cannon Fire_Cannon\nstr_music_calls Command_Calls:\n");
+            vfs.write_text("Modules/Napoleonic Wars/module.ini",
+                           "can_crouch = 1\nuse_advanced_formation = 1\nuse_crossbow_as_firearm = 1\nuse_phased_reload = 1\n");
+            vfs.write_text("Modules/Napoleonic Wars/presentations.txt",
+                           "prsnt_multiplayer_cannon_crosshair 0 0 0\nprsnt_multiplayer_music 0 0 0\nprsnt_new_order_stuff 0 0 0\n");
+            vfs.write_text("Modules/Napoleonic Wars/strings.txt",
+                           "str_fire_cannon Fire_Cannon\nstr_music_calls Command_Calls:\n");
             // key_clicked F4 (62), O (24), V (47), B (48) and key_is_down UP (200), DOWN (208), LEFT (203), RIGHT (205)
-            vfs.add_text("Modules/Napoleonic Wars/mission_templates.txt",
-                         "71 1 62 71 1 24 71 1 47 71 1 48 70 1 200 70 1 208 70 1 203 70 1 205\n");
+            vfs.write_text("Modules/Napoleonic Wars/mission_templates.txt",
+                           "71 1 62 71 1 24 71 1 47 71 1 48 70 1 200 70 1 208 70 1 203 70 1 205\n");
 
             const auto det = wse::platform::detect_mod_controls(vfs, "Modules/Napoleonic Wars", "Napoleonic Wars");
             auto has_id = [&](std::string_view id, std::uint8_t dik) {
@@ -11138,7 +11138,7 @@ int run_recomp_suite(const char* fixture_path) {
             using namespace wse::recomp::shim;
             RecompInputHub hub;
             hub.set_inferred_scene(TouchScene::battle);
-            BattleContext ctx{};
+            BattleContextFlags ctx{};
             ctx.known_mask = BattleContextFlags::kMultiplayer;
             ctx.value_mask = BattleContextFlags::kMultiplayer;
             hub.set_battle_context(ctx);
