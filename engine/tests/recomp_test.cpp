@@ -10856,6 +10856,301 @@ int run_recomp_suite(const char* fixture_path) {
         expect(hub.read_dinput_events(true, 20U, nullptr, 0U, true) == 0U,
                "issue13: returning from dialog to battle drops stale buffered mouse axis events");
     }
+
+    // Multiplayer online Winsock2 + WinHTTP + URLDownloadToFileA tests (loopback only, no external internet).
+#if !defined(_WIN32)
+    {
+        namespace sh = wse::recomp::shim;
+        Runtime rt;
+        sh::Net net(rt);
+        net.config.online = true;
+        std::map<std::string, std::vector<std::uint8_t>> fastdl_files;
+        net.config.write_file = [&](const std::string& p, std::span<const std::uint8_t> d) {
+            fastdl_files[p].assign(d.begin(), d.end());
+            return true;
+        };
+        (void)net.install();
+        GuestStack stack(256 * 1024);
+        CpuState s;
+        stack.prepare(s);
+        rt.attach(s);
+        alignas(16) std::uint8_t teb[0x2000]{};
+        s.teb = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(teb));
+        auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+        auto W = [&](const char* name, std::initializer_list<std::uint64_t> args) {
+            return call(rt, s, "WS2_32.dll", name, args);
+        };
+
+        alignas(8) std::uint8_t wsa[408]{};
+        expect(W("WSAStartup", {0x0202, va(wsa)}) == 0 &&
+                   std::strcmp(reinterpret_cast<const char*>(wsa + 16 + 257), "Running") == 0,
+               "net online: WSAStartup reports Running");
+
+        // 1. Loopback UDP: socket, WSAIoctl(SIO_UDP_CONNRESET), bind, getsockname, ioctlsocket(FIONBIO),
+        //    sendto, select, recvfrom, WSASendTo, WSARecvFrom, closesocket.
+        const std::uint64_t u_rx = W("socket", {2, 2, 17});  // AF_INET, SOCK_DGRAM, IPPROTO_UDP
+        const std::uint64_t u_tx = W("socket", {2, 2, 17});
+        expect(u_rx != sh::kInvalidSocket && u_tx != sh::kInvalidSocket, "net online: UDP sockets created");
+        std::uint32_t connreset_val = 0, ioctl_ret = 0;
+        expect(W("WSAIoctl", {u_rx, 0x9800000CU, va(&connreset_val), 4, 0, 0, va(&ioctl_ret), 0, 0}) == 0,
+               "net online: WSAIoctl(SIO_UDP_CONNRESET) succeeds");
+
+        std::uint8_t bind_sa[16]{};
+        bind_sa[0] = 2;  // AF_INET
+        bind_sa[4] = 127; bind_sa[7] = 1;  // 127.0.0.1:0
+        expect(W("bind", {u_rx, va(bind_sa), 16}) == 0, "net online: UDP bind 127.0.0.1:0 succeeds");
+        std::uint8_t bound_sa[16]{};
+        std::int32_t bound_len = 16;
+        expect(W("getsockname", {u_rx, va(bound_sa), va(&bound_len)}) == 0 && bound_len == 16 &&
+                   (bound_sa[2] != 0 || bound_sa[3] != 0),
+               "net online: getsockname returns assigned ephemeral port");
+
+        std::uint32_t nb = 1;
+        expect(W("ioctlsocket", {u_rx, 0x8004667EU, va(&nb)}) == 0, "net online: FIONBIO succeeds");
+        const char msg1[] = "warband-udp-ping";
+        expect(W("sendto", {u_tx, va(msg1), sizeof(msg1) - 1, 0, va(bound_sa), 16}) == sizeof(msg1) - 1,
+               "net online: UDP sendto succeeds");
+        struct alignas(8) WinFdSet { std::uint32_t cnt; std::uint32_t pad; std::uint64_t arr[64]; };
+        WinFdSet rfds{1U, 0U, {u_rx}};
+        std::int32_t tv[2] = {1, 0};
+        expect(W("select", {0, va(&rfds), 0, 0, va(tv)}) == 1 && W("__WSAFDIsSet", {u_rx, va(&rfds)}) == 1,
+               "net online: select detects readable UDP datagram");
+        char rbuf[64]{};
+        std::uint8_t from_sa[16]{};
+        std::int32_t from_len = 16;
+        const std::uint64_t rlen = W("recvfrom", {u_rx, va(rbuf), sizeof(rbuf), 0, va(from_sa), va(&from_len)});
+        expect(rlen == sizeof(msg1) - 1 && std::string(rbuf, rlen) == msg1 && from_sa[0] == 2 && from_sa[4] == 127,
+               "net online: UDP recvfrom receives exact payload and sender sockaddr");
+
+        // WSASendTo + WSARecvFrom scatter-gather buffers
+        struct alignas(8) WinWsaBuf { std::uint32_t len; std::uint32_t pad; std::uint64_t ptr; };
+        const char p1[] = "nw-";
+        const char p2[] = "salvo";
+        WinWsaBuf sbufs[2] = {{3, 0, va(p1)}, {5, 0, va(p2)}};
+        std::uint32_t wsa_sent = 0, wsa_recvd = 0, wsa_flags = 0;
+        expect(W("WSASendTo", {u_tx, va(sbufs), 2, va(&wsa_sent), 0, va(bound_sa), 16, 0, 0}) == 0 && wsa_sent == 8,
+               "net online: WSASendTo scatter-gather succeeds");
+        char wbuf[32]{};
+        WinWsaBuf rbufs[1] = {{sizeof(wbuf), 0, va(wbuf)}};
+        WinFdSet rfds2{1U, 0U, {u_rx}};
+        expect(W("select", {0, va(&rfds2), 0, 0, va(tv)}) == 1 &&
+                   W("WSARecvFrom", {u_rx, va(rbufs), 1, va(&wsa_recvd), va(&wsa_flags), 0, 0, 0, 0}) == 0 &&
+                   wsa_recvd == 8 && std::string(wbuf, 8) == "nw-salvo",
+               "net online: WSARecvFrom receives exact scatter-gather datagram");
+        expect(W("closesocket", {u_rx}) == 0 && W("closesocket", {u_tx}) == 0, "net online: UDP closesocket");
+
+        // 2. DNS / IPv6 helpers: getaddrinfo, freeaddrinfo, gethostbyname, inet_pton/inet_ntop IPv6
+        std::uint64_t ai_head = 0;
+        expect(W("getaddrinfo", {va("127.0.0.1"), va("7240"), 0, va(&ai_head)}) == 0 && ai_head != 0,
+               "net online: getaddrinfo resolves numeric loopback + port");
+        std::int32_t ai_fam = 0;
+        std::uint64_t ai_sa = 0;
+        std::memcpy(&ai_fam, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ai_head + 4)), 4);
+        std::memcpy(&ai_sa, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ai_head + 32)), 8);
+        std::uint16_t ai_port_be = 0;
+        if (ai_sa != 0) std::memcpy(&ai_port_be, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(ai_sa + 2)), 2);
+        expect(ai_fam == 2 && ai_sa != 0 && ai_port_be == static_cast<std::uint16_t>((7240U >> 8) | ((7240U & 0xFFU) << 8)),
+               "net online: Win64 ADDRINFOA places ai_addr at offset 32 with AF_INET + port 7240");
+        W("freeaddrinfo", {ai_head});
+        const std::uint64_t he = W("gethostbyname", {va("127.0.0.1")});
+        expect(he != 0, "net online: gethostbyname resolves 127.0.0.1");
+        std::uint8_t ip6[16]{};
+        char ip6_str[64]{};
+        expect(W("inet_pton", {23, va("::1"), va(ip6)}) == 1 && ip6[15] == 1 &&
+                   W("inet_ntop", {23, va(ip6), va(ip6_str), sizeof(ip6_str)}) == va(ip6_str) &&
+                   std::strcmp(ip6_str, "::1") == 0,
+               "net online: inet_pton / inet_ntop support AF_INET6 (23)");
+
+        // 3. Real WinHTTP + URLDownloadToFileA against an in-process loopback HTTP/1.1 server thread.
+        const int srv_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        (void)::setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in srv_sa{};
+        srv_sa.sin_family = AF_INET;
+        srv_sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        srv_sa.sin_port = 0;
+        const bool srv_ok = srv_fd >= 0 &&
+                            ::bind(srv_fd, reinterpret_cast<sockaddr*>(&srv_sa), sizeof(srv_sa)) == 0 &&
+                            ::listen(srv_fd, 4) == 0;
+        socklen_t srv_len = sizeof(srv_sa);
+        if (srv_ok) (void)::getsockname(srv_fd, reinterpret_cast<sockaddr*>(&srv_sa), &srv_len);
+        const std::uint16_t srv_port = ntohs(srv_sa.sin_port);
+        std::thread srv_thread([srv_fd, srv_ok]() {
+            if (!srv_ok) return;
+            for (int req_i = 0; req_i < 2; ++req_i) {
+                const int cfd = ::accept(srv_fd, nullptr, nullptr);
+                if (cfd < 0) break;
+                char req_buf[1024]{};
+                const ssize_t rn = ::recv(cfd, req_buf, sizeof(req_buf) - 1, 0);
+                const std::string req_str(req_buf, rn > 0 ? static_cast<std::size_t>(rn) : 0U);
+                std::string resp;
+                if (req_str.find("/servers") != std::string::npos) {
+                    resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                           "7\r\n1.2.3.4\r\n6\r\n:7240\n\r\n0\r\n\r\n";
+                } else {
+                    resp = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nfastdl-map01";
+                }
+                (void)::send(cfd, resp.data(), resp.size(), 0);
+                (void)::close(cfd);
+            }
+            (void)::close(srv_fd);
+        });
+
+        auto H = [&](const char* name, std::initializer_list<std::uint64_t> args) {
+            return call(rt, s, "WINHTTP.dll", name, args);
+        };
+        const std::u16string ua = u"WSE2-Test";
+        const std::u16string host_w = u"127.0.0.1";
+        const std::u16string verb_w = u"GET";
+        const std::u16string path_w = u"/servers";
+        const std::uint64_t hs = H("WinHttpOpen", {va(ua.c_str()), 0, 0, 0, 0});
+        const std::uint64_t hc = H("WinHttpConnect", {hs, va(host_w.c_str()), srv_port, 0});
+        const std::uint64_t hr = H("WinHttpOpenRequest", {hc, va(verb_w.c_str()), va(path_w.c_str()), 0, 0, 0, 0});
+        std::uint32_t avail = 0, got = 0;
+        char http_body[64]{};
+        std::uint32_t status_code = 0, status_len = 4;
+        expect(srv_ok && hs != 0 && hc != 0 && hr != 0 &&
+                   H("WinHttpSendRequest", {hr, 0, 0, 0, 0, 0, 0}) == 1 &&
+                   H("WinHttpReceiveResponse", {hr, 0}) == 1 &&
+                   H("WinHttpQueryHeaders", {hr, 0x20000013U, 0, va(&status_code), va(&status_len), 0}) == 1 &&
+                   status_code == 200U &&
+                   H("WinHttpQueryDataAvailable", {hr, va(&avail)}) == 1 && avail == 13U &&
+                   H("WinHttpReadData", {hr, va(http_body), sizeof(http_body), va(&got)}) == 1 &&
+                   got == 13U && std::string(http_body, got) == "1.2.3.4:7240\n",
+               "net online: WinHTTP GET + chunked decoding + status query work end-to-end");
+        H("WinHttpCloseHandle", {hr});
+        H("WinHttpCloseHandle", {hc});
+        H("WinHttpCloseHandle", {hs});
+
+        const std::string dl_url = "http://127.0.0.1:" + std::to_string(srv_port) + "/map.sco";
+        expect(call(rt, s, "urlmon.dll", "URLDownloadToFileA",
+                    {0, va(dl_url.c_str()), va("C:\\WSE2\\Modules\\NW\\map.sco"), 0, 0}) == 0 &&
+                   fastdl_files.count("C:\\WSE2\\Modules\\NW\\map.sco") == 1U &&
+                   std::string(fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].begin(),
+                               fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].end()) == "fastdl-map01",
+               "net online: URLDownloadToFileA downloads file for FastDL");
+        srv_thread.join();
+
+        // 4. Custom HTTPS transport callback for WINHTTP_FLAG_SECURE
+        net.config.http_transport = [](const std::string& method, const std::string& url,
+                                       const std::string&, std::span<const std::uint8_t>,
+                                       int, int, sh::NetHttpResponse& out) {
+            if (method == "GET" && url == "https://warbandmain.taleworlds.com/handlerservers.ashx") {
+                out.status = 200;
+                const std::string payload = "198.51.100.10:7240";
+                out.body.assign(payload.begin(), payload.end());
+                return true;
+            }
+            return false;
+        };
+        const std::u16string tw_host = u"warbandmain.taleworlds.com";
+        const std::u16string tw_path = u"/handlerservers.ashx";
+        const std::uint64_t hs2 = H("WinHttpOpen", {va(ua.c_str()), 0, 0, 0, 0});
+        const std::uint64_t hc2 = H("WinHttpConnect", {hs2, va(tw_host.c_str()), 443, 0});
+        const std::uint64_t hr2 = H("WinHttpOpenRequest", {hc2, va(verb_w.c_str()), va(tw_path.c_str()), 0, 0, 0, sh::kWinhttpFlagSecure});
+        char https_body[64]{};
+        std::uint32_t https_got = 0;
+        expect(H("WinHttpSendRequest", {hr2, 0, 0, 0, 0, 0, 0}) == 1 &&
+                   H("WinHttpReceiveResponse", {hr2, 0}) == 1 &&
+                   H("WinHttpReadData", {hr2, va(https_body), sizeof(https_body), va(&https_got)}) == 1 &&
+                   std::string(https_body, https_got) == "198.51.100.10:7240",
+               "net online: WinHTTP HTTPS (WINHTTP_FLAG_SECURE) routes through platform transport");
+        H("WinHttpCloseHandle", {hr2});
+        H("WinHttpCloseHandle", {hc2});
+        H("WinHttpCloseHandle", {hs2});
+    }
+#endif
+
+    // Napoleonic Wars DLC support: D3DSIO_EXPP/LOGP SM2 shaders, PostFX root include fallback,
+    // NW touch controls detection (artillery arrows, volley, cheer, music, officer chat), and MP team chat.
+    {
+        // 1. D3DSIO_EXPP (opcode 78) in vs_2_0 and vs_1_1 + D3DSIO_LOGP (opcode 79)
+        {
+            const std::vector<std::uint32_t> vs2_expp = {
+                0xFFFE0200U,              // vs_2_0
+                0x0200001FU, 0x800F0000U, 0x900F0000U,  // dcl_position v0
+                0x0200004EU, 0x80020001U, 0x80550001U,  // expp r1.y, r1.y  (from NW mb_wse2_2a.fxo)
+                0x0200004FU, 0x80010001U, 0x80550001U,  // logp r1.x, r1.y
+                0x02000010U, 0x800F0002U, 0x80E40001U,  // lit r2, r1
+                0x03000011U, 0x800F0003U, 0x80E40001U, 0x80E40002U,  // dst r3, r1, r2
+                0x02000001U, 0xC00F0000U, 0x80E40003U,  // mov oPos, r3
+                0x0000FFFFU
+            };
+            wse::recomp::d3d9sh::Shader out{};
+            expect(wse::recomp::d3d9sh::translate(vs2_expp, out) &&
+                       out.glsl.find("exp2(") != std::string::npos &&
+                       out.glsl.find("log2(") != std::string::npos &&
+                       out.glsl.find("clamp((") != std::string::npos,
+                   "NW SM2 shaders: D3DSIO_EXPP (78), D3DSIO_LOGP (79), LIT (16), and DST (17) translate cleanly");
+        }
+
+        // 2. PostFX #include root fallback for Modules/Napoleonic Wars/postFX.fx -> postFX_WSE2.fx
+        {
+            std::map<std::string, std::string> files = {
+                {"Modules/Napoleonic Wars/postFX.fx", "// NW\n#include \"postFX_WSE2.fx\"\n"},
+                {"postFX_WSE2.fx", "// WSE2 root\n#include \"Fxaa3_11.h\"\n"},
+                {"Fxaa3_11.h", "// FXAA root\n"},
+            };
+            auto reader = [&](const std::string& path, std::vector<std::uint8_t>& out) -> bool {
+                std::string p = path;
+                for (char& c : p) if (c == '\\') c = '/';
+                const auto it = files.find(p);
+                if (it == files.end()) return false;
+                out.assign(it->second.begin(), it->second.end());
+                return true;
+            };
+            const std::string k1 = wse::recomp::post_effect::key(reader, "Modules/Napoleonic Wars/postFX.fx", {{"WSE2", "1"}});
+            files["Fxaa3_11.h"] = "// FXAA root modified\n";
+            const std::string k2 = wse::recomp::post_effect::key(reader, "Modules/Napoleonic Wars/postFX.fx", {{"WSE2", "1"}});
+            expect(!k1.empty() && !k2.empty() && k1 != k2,
+                   "NW PostFX: module postFX.fx recursively hashes root-level #include files");
+        }
+
+        // 3. Napoleonic Wars controls detection & multiplayer Team Chat (Y)
+        {
+            wse::platform::MemoryVfs vfs;
+            vfs.add_text("Modules/Napoleonic Wars/module.ini",
+                         "can_crouch = 1\nuse_advanced_formation = 1\nuse_crossbow_as_firearm = 1\nuse_phased_reload = 1\n");
+            vfs.add_text("Modules/Napoleonic Wars/presentations.txt",
+                         "prsnt_multiplayer_cannon_crosshair 0 0 0\nprsnt_multiplayer_music 0 0 0\nprsnt_new_order_stuff 0 0 0\n");
+            vfs.add_text("Modules/Napoleonic Wars/strings.txt",
+                         "str_fire_cannon Fire_Cannon\nstr_music_calls Command_Calls:\n");
+            // key_clicked F4 (62), O (24), V (47), B (48) and key_is_down UP (200), DOWN (208), LEFT (203), RIGHT (205)
+            vfs.add_text("Modules/Napoleonic Wars/mission_templates.txt",
+                         "71 1 62 71 1 24 71 1 47 71 1 48 70 1 200 70 1 208 70 1 203 70 1 205\n");
+
+            const auto det = wse::platform::detect_mod_controls(vfs, "Modules/Napoleonic Wars", "Napoleonic Wars");
+            auto has_id = [&](std::string_view id, std::uint8_t dik) {
+                for (const auto& b : det.buttons) {
+                    if (b.id == id && b.dik_code == dik) return true;
+                }
+                return false;
+            };
+            expect(det.is_napoleonic_wars && det.crouch_supported && det.firearms_supported &&
+                       det.buttons.size() == 10U &&
+                       has_id("nw_volley_orders", 0x3EU) && has_id("nw_voice_cheer", 0x2EU) &&
+                       has_id("nw_music", 0x19U) && has_id("nw_officer_chat", 0x18U) &&
+                       has_id("nw_action_v", 0x2FU) && has_id("nw_action_b", 0x30U) &&
+                       has_id("nw_aim_up", 0xC8U) && has_id("nw_aim_down", 0xD0U) &&
+                       has_id("nw_aim_left", 0xCBU) && has_id("nw_aim_right", 0xCDU),
+                   "NW controls: detects Volley(F4), Cheer(C), Music(P), Officer(O), V/B, and Artillery arrows");
+
+            using namespace wse::recomp::shim;
+            RecompInputHub hub;
+            hub.set_inferred_scene(TouchScene::battle);
+            BattleContext ctx{};
+            ctx.known_mask = BattleContextFlags::kMultiplayer;
+            ctx.value_mask = BattleContextFlags::kMultiplayer;
+            hub.set_battle_context(ctx);
+            const auto vis = hub.visible_buttons_snapshot();
+            bool has_chat = false, has_team_chat = false;
+            for (const auto& b : vis) {
+                if (b.id == "chat") has_chat = true;
+                if (b.id == "chat_team") has_team_chat = true;
+            }
+            expect(has_chat && has_team_chat, "multiplayer HUD: shows both global Chat (T) and Team Chat (Y)");
+        }
+    }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
         return 0;

@@ -330,6 +330,10 @@ struct D3d9DriverReport {
     bool ubyte4_vertex_format = true;   // R8G8B8A8_USCALED vertex fetch (else UNORM rescaled in the shader)
     bool short_vertex_format = true;    // R16G16(B16A16)_SSCALED vertex fetch (else SNORM rescaled)
     bool pipeline_cache_active = false;
+    bool is_mali = false;
+    bool low_memory_mode = false;
+    std::string mali_profile;
+    std::string present_mode_active;
     std::string render_summary;
     std::vector<std::string> missing_features;
     std::string error;
@@ -337,6 +341,11 @@ struct D3d9DriverReport {
     [[nodiscard]] std::string format_summary() const {
         std::string s = "Vulkan D3D9: " + device_name + " (" + driver_mode + ", API " + api_version +
                         ", driver " + driver_version + ", " + presentation_path + ")";
+        if (is_mali && !mali_profile.empty()) {
+            s += "\n  mali: " + mali_profile + (low_memory_mode ? " [low-RAM profile]" : "");
+        } else if (low_memory_mode) {
+            s += "\n  memory: low-RAM profile";
+        }
         s += "\n  limits: max2D=" + std::to_string(max_image_dimension_2d) +
              " sets=" + std::to_string(max_bound_descriptor_sets) +
              " samplers/stage=" + std::to_string(max_per_stage_samplers) +
@@ -345,6 +354,9 @@ struct D3d9DriverReport {
              " ETC2=" + (texture_compression_etc2 ? "yes" : "no") +
              " bgra_vtx=" + (bgra_vertex_format ? "yes" : "no(swizzle)") +
              " pipeline_cache=" + (pipeline_cache_active ? "yes" : "no");
+        if (!present_mode_active.empty()) {
+            s += " present=" + present_mode_active;
+        }
         if (!render_summary.empty()) {
             s += "\n  render: " + render_summary;
         }

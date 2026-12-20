@@ -199,6 +199,11 @@ data class RglConfigState(
     // engine decides the thread count itself.
     val numPhysicsThreads: Int = 0,
 
+    // Multiplayer ([Network])
+    val secureMasterServerConnection: Boolean = false,
+    val autoSelectClientPort: Boolean = true,
+    val fastDl: Boolean = true,
+
     // A chosen preset's other keys (`Section.key` to the file's text), written with the next save.
     val presetWrites: List<Pair<String, String>> = emptyList(),
 
@@ -484,7 +489,10 @@ object RglConfigCodec {
         bool("General", "bCheatMode", { it.cheatMode }) { s, v -> s.copy(cheatMode = v) },
         bool("General", "bEditMode", { it.enableEditMode }) { s, v -> s.copy(enableEditMode = v) },
         bool("General", "bShowRenderStats", { it.showRenderStats }) { s, v -> s.copy(showRenderStats = v) },
-        int("Threads", "iNumPhysicsThreads", 0, RglConfigOptions.PHYSICS_THREADS_MAX, { it.numPhysicsThreads }) { s, v -> s.copy(numPhysicsThreads = v) }
+        int("Threads", "iNumPhysicsThreads", 0, RglConfigOptions.PHYSICS_THREADS_MAX, { it.numPhysicsThreads }) { s, v -> s.copy(numPhysicsThreads = v) },
+        bool("Network", "bSecureMasterServerConnection", { it.secureMasterServerConnection }) { s, v -> s.copy(secureMasterServerConnection = v) },
+        bool("Network", "bAutoSelectClientPort", { it.autoSelectClientPort }) { s, v -> s.copy(autoSelectClientPort = v) },
+        bool("Network", "bFastDL", { it.fastDl }) { s, v -> s.copy(fastDl = v) }
     )
 
     /** `Section.key` of every key the launcher edits, in the file's own spelling. */

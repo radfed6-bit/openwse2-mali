@@ -65,6 +65,12 @@ struct VulkanD3d9Config {
     float target_fps = 60.0F;
     float sharpness = 0.0F;          // 0 = off; RCAS strength in FSR stops (e.g. 0.2)
     bool fxaa = false;
+    // Requested Vulkan swapchain present mode ("fifo", "mailbox", "immediate", "fifo_relaxed").
+    // Falls back to VK_PRESENT_MODE_FIFO_KHR when the surface does not advertise the requested mode.
+    std::string present_mode = "fifo";
+    // Tighter Vulkan allocator block/ring/flush caps for <= 4.5 GiB RAM devices (e.g. 4 GB Mali-G57).
+    // Automatically enabled on non-mock GPUs when device-local memory heap <= 4.5 GiB.
+    bool low_memory_mode = false;
     // Diagnostics: per kind of draw, its draws, triangles and the pixels that passed the depth
     // test (an occlusion query around every draw; draws are not merged). `take_draw_census()`.
     bool draw_census = false;
@@ -232,6 +238,8 @@ public:
     [[nodiscard]] std::string take_draw_census();
     // Persists VkPipelineCache to `config.pipeline_cache_path` (safe to call before process exit).
     void flush_pipeline_cache() noexcept;
+    // Releases idle staging/UBO/geometry ring slack and empty Vulkan memory blocks under memory pressure.
+    void trim_memory() noexcept;
     [[nodiscard]] std::string active_presentation_path() const;
 
     // Diagnostics for tests and reports.
@@ -261,5 +269,22 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// Validates a serialized VkPipelineCache binary header against the active physical device so
+// stale/mismatched cache files (e.g. after switching System Mali <-> PanVK or an OTA driver update)
+// are safely ignored instead of crashing older Mali DDKs.
+[[nodiscard]] bool validate_vulkan_pipeline_cache_header(std::span<const std::uint8_t> data,
+                                                         std::uint32_t vendor_id,
+                                                         std::uint32_t device_id,
+                                                         std::span<const std::uint8_t, 16> uuid) noexcept;
+
+// Converts a CPU-locked D3D9 surface level (including DXT1/DXT2-3/DXT4-5 blocks on GPUs without
+// hardware BC decompression such as ARM Mali) into tightly packed RGBA8 pixels.
+void decode_d3d9_surface_level_rgba8(std::uint32_t d3d_fmt,
+                                     std::uint32_t width,
+                                     std::uint32_t height,
+                                     std::span<const std::uint8_t> src,
+                                     std::uint32_t row_pitch,
+                                     std::vector<std::uint8_t>& out);
 
 }  // namespace wse::platform

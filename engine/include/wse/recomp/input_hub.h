@@ -2279,7 +2279,7 @@ private:
             if (b.id == "orders" || b.id == "orders_more") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kHasTroops, true);
             }
-            if (b.id == "chat") {
+            if (b.id == "chat" || b.id == "chat_team") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kMultiplayer, false);
             }
         }
@@ -3998,6 +3998,7 @@ private:
         // Holdable TAB button to view the Battle Map / retreat overview.
         add({"battle_tab", "Tab", TouchScene::battle, Icon::tactical_map, OverlayActionKind::key_hold, dik::kTab, 0, false, false, 0.945F, 0.095F, 0.092F});
         add({"chat", "Chat", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
+        add({"chat_team", "Team", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
 
         // Orders 4-button sub-pad (replaces battle action clutter when issuing troop commands)
         add({"orders_up", "Up", TouchScene::orders, Icon::arrow_up, OverlayActionKind::key_hold, dik::kF1, 0, false, false, 0.84F, 0.42F, 0.112F});

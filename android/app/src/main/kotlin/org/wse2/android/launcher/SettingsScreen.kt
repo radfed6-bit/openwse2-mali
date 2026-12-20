@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -86,6 +87,7 @@ fun SettingsScreen(
     topContentPadding: Dp = 0.dp,
     onUpdateRglConfig: ((RglConfigState) -> RglConfigState) -> Unit = {},
     onResetRglConfig: () -> Unit = {},
+    onSaveSerialKeys: (WarbandSerialKeys) -> Unit = {},
     selectedModule: ModuleChoice? = null,
     initialCategory: SettingsCategory = SettingsCategory.PERFORMANCE,
     pictureSharpen: Boolean = true,
@@ -190,7 +192,8 @@ fun SettingsScreen(
                     state = state,
                     rgl = rgl,
                     onUpdate = onUpdateRglConfig,
-                    onRequestReset = { showResetDialog = true }
+                    onRequestReset = { showResetDialog = true },
+                    onSaveSerialKeys = onSaveSerialKeys
                 )
             }
         }
@@ -925,9 +928,94 @@ private fun RglSystemSettingsSection(
     state: SettingsUiState,
     rgl: RglConfigState,
     onUpdate: ((RglConfigState) -> RglConfigState) -> Unit,
-    onRequestReset: () -> Unit
+    onRequestReset: () -> Unit,
+    onSaveSerialKeys: (WarbandSerialKeys) -> Unit = {}
 ) {
     val colors = LocalWseColors.current
+    LauncherSectionHeader(title = stringResource(R.string.settings_section_multiplayer))
+    ProgressiveDisclosureCard(
+        title = stringResource(R.string.settings_mp_network_title),
+        subtitle = if (state.serialKeys.configuredCount > 0) {
+            stringResource(R.string.settings_mp_network_subtitle_keys, state.serialKeys.configuredCount)
+        } else {
+            stringResource(R.string.settings_mp_network_subtitle_default)
+        }
+    ) {
+        SwitchListItem(
+            headline = stringResource(R.string.settings_mp_secure_master),
+            supporting = stringResource(R.string.settings_mp_secure_master_supporting),
+            checked = rgl.secureMasterServerConnection,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(secureMasterServerConnection = v) } }
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_mp_auto_client_port),
+            supporting = stringResource(R.string.settings_mp_auto_client_port_supporting),
+            checked = rgl.autoSelectClientPort,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(autoSelectClientPort = v) } }
+        )
+        LauncherSectionDivider()
+        SwitchListItem(
+            headline = stringResource(R.string.settings_mp_fastdl),
+            supporting = stringResource(R.string.settings_mp_fastdl_supporting),
+            checked = rgl.fastDl,
+            enabled = true,
+            onCheckedChange = { v -> onUpdate { it.copy(fastDl = v) } }
+        )
+        LauncherSectionDivider()
+        var warbandKey by remember(state.serialKeys.warband) { mutableStateOf(state.serialKeys.warband) }
+        var nwKey by remember(state.serialKeys.napoleonicWars) { mutableStateOf(state.serialKeys.napoleonicWars) }
+        var vcKey by remember(state.serialKeys.vikingConquest) { mutableStateOf(state.serialKeys.vikingConquest) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_mp_cdkeys_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = warbandKey,
+                onValueChange = { warbandKey = it },
+                label = { Text(stringResource(R.string.settings_mp_key_warband)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = nwKey,
+                onValueChange = { nwKey = it },
+                label = { Text(stringResource(R.string.settings_mp_key_nw)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = vcKey,
+                onValueChange = { vcKey = it },
+                label = { Text(stringResource(R.string.settings_mp_key_vc)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            WseSecondaryButton(
+                text = stringResource(R.string.settings_mp_save_keys_button),
+                onClick = {
+                    onSaveSerialKeys(
+                        WarbandSerialKeys(
+                            warband = warbandKey,
+                            napoleonicWars = nwKey,
+                            vikingConquest = vcKey
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
     LauncherSectionHeader(title = stringResource(R.string.settings_section_cheats))
     LauncherGroupedCard {
         SwitchListItem(

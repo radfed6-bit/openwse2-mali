@@ -149,6 +149,23 @@
     <string name="settings_invert_up_down_look">Инвертировать обзор вверх-вниз</string>
     <string name="settings_framerate_independent_camera">Камера, не зависящая от FPS</string>
 
+    <string name="settings_section_multiplayer">Мультиплеер и сеть</string>
+    <string name="settings_mp_network_title">Сеть и CD-ключи</string>
+    <string name="settings_mp_network_subtitle_keys">HTTPS мастер-сервер, FastDL и ключи (сохранено: %1$d)</string>
+    <string name="settings_mp_network_subtitle_default">HTTPS мастер-сервер, FastDL и лицензионные ключи</string>
+    <string name="settings_mp_secure_master">Безопасный мастер-сервер (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">Использовать HTTPS при запросе списка серверов TaleWorlds</string>
+    <string name="settings_mp_auto_client_port">Автовыбор клиентского UDP-порта</string>
+    <string name="settings_mp_auto_client_port_supporting">Рекомендуется для мобильного интернета и Wi-Fi NAT</string>
+    <string name="settings_mp_fastdl">Загрузка карт FastDL</string>
+    <string name="settings_mp_fastdl_supporting">Разрешить загрузку пользовательских карт с серверов по HTTP/HTTPS</string>
+    <string name="settings_mp_cdkeys_hint">Введите ваши лицензионные ключи (хранятся локально в NTUSER.DAT для серверов Warband и DLC).</string>
+    <string name="settings_mp_key_warband">CD-ключ Mount &amp; Blade: Warband</string>
+    <string name="settings_mp_key_nw">CD-ключ DLC Napoleonic Wars</string>
+    <string name="settings_mp_key_vc">CD-ключ DLC Viking Conquest</string>
+    <string name="settings_mp_save_keys_button">Сохранить CD-ключи</string>
+    <string name="settings_mp_keys_saved">CD-ключи сохранены в реестр</string>
+
     <string name="settings_section_cheats">Читы</string>
     <string name="settings_cheats_supporting">Включает чит-клавиши и меню читов Warband</string>
 

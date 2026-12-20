@@ -5413,6 +5413,121 @@ void test_r5b_caching_vfs_and_stamps() {
     fs::remove_all(cache_root, ec);
 }
 
+void test_mali_support_and_low_memory() {
+    using namespace wse::platform;
+
+    // 1. ARM Mali GPU classification across Samsung Galaxy A07 4G (Mali-G57 MC2 r32p1),
+    //    PanVK, Bifrost, 5th Gen Immortalis, and non-Mali GPUs.
+    {
+        const std::uint32_t ddk_r32p1 = (32U << 22U) | (1U << 12U);
+        const MaliGpuInfo a07 = classify_mali_gpu(0x13B5U, "Mali-G57 MC2", ddk_r32p1, DriverMode::system);
+        expect(a07.is_mali && a07.arch == MaliArchitecture::valhall && !a07.is_panvk &&
+                   a07.is_legacy_ddk && a07.ddk_release == 32U && a07.ddk_patch == 1U &&
+                   a07.profile_note.find("Valhall") != std::string::npos &&
+                   a07.profile_note.find("r32p1") != std::string::npos,
+               "Mali: classifies Galaxy A07 4G Mali-G57 MC2 r32p1 as Valhall legacy DDK");
+
+        const MaliGpuInfo panvk = classify_mali_gpu(0x13B5U, "Mali-G68 (PanVK)", 0x06C00000U, DriverMode::panvk);
+        expect(panvk.is_mali && panvk.arch == MaliArchitecture::valhall && panvk.is_panvk && !panvk.is_legacy_ddk &&
+                   panvk.profile_note.find("PanVK") != std::string::npos,
+               "Mali: classifies PanVK Valhall driver");
+
+        const MaliGpuInfo bifrost = classify_mali_gpu(0x13B5U, "Mali-G52 MC2", (38U << 22U), DriverMode::system);
+        expect(bifrost.is_mali && bifrost.arch == MaliArchitecture::bifrost && bifrost.is_legacy_ddk,
+               "Mali: classifies Mali-G52 as Bifrost");
+
+        const MaliGpuInfo gen5 = classify_mali_gpu(0x13B5U, "Immortalis-G720 MC12", (47U << 22U), DriverMode::system);
+        expect(gen5.is_mali && gen5.arch == MaliArchitecture::fifth_gen && !gen5.is_legacy_ddk,
+               "Mali: classifies Immortalis-G720 r47 as 5th Gen modern DDK");
+
+        const MaliGpuInfo adreno = classify_mali_gpu(0x5143U, "Adreno (TM) 740", 0x00010000U, DriverMode::system);
+        expect(!adreno.is_mali && adreno.arch == MaliArchitecture::none,
+               "Mali: non-Mali Adreno GPU is not flagged as Mali");
+    }
+
+    // 2. Vulkan pipeline cache header validation (prevents crashes on Mali r32p1 when stale/mismatched).
+    {
+        const std::array<std::uint8_t, 16> uuid = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        std::vector<std::uint8_t> blob(64U, 0U);
+        const std::uint32_t hdr[4] = {32U, 1U, 0x13B5U, 0x9091U};
+        std::memcpy(blob.data(), hdr, sizeof(hdr));
+        std::memcpy(blob.data() + 16U, uuid.data(), 16U);
+        expect(validate_vulkan_pipeline_cache_header(blob, 0x13B5U, 0x9091U, uuid),
+               "Mali: valid VkPipelineCache header passes validation");
+        expect(!validate_vulkan_pipeline_cache_header(std::span<const std::uint8_t>(blob.data(), 16U),
+                                                      0x13B5U, 0x9091U, uuid),
+               "Mali: truncated VkPipelineCache header rejected");
+        expect(!validate_vulkan_pipeline_cache_header(blob, 0x5143U, 0x9091U, uuid),
+               "Mali: mismatched vendorID pipeline cache rejected");
+        expect(!validate_vulkan_pipeline_cache_header(blob, 0x13B5U, 0x1234U, uuid),
+               "Mali: mismatched deviceID pipeline cache rejected");
+        auto bad_uuid = uuid;
+        bad_uuid[15] ^= 0xFFU;
+        expect(!validate_vulkan_pipeline_cache_header(blob, 0x13B5U, 0x9091U, bad_uuid),
+               "Mali: mismatched pipelineCacheUUID rejected");
+    }
+
+    // 3. CPU-locked DXT1/DXT3/DXT5 texture level decode to RGBA8 (for Mali GPUs lacking BC decompression).
+    {
+        // Solid red 4x4 DXT1 block: c0 = RGB565(31,0,0) = 0xF800, c1 = 0x0000, all indices = 0 (c0).
+        const std::array<std::uint8_t, 8> dxt1_red = {0x00U, 0xF8U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U};
+        std::vector<std::uint8_t> rgba;
+        decode_d3d9_surface_level_rgba8(0x31545844U, 4U, 4U, dxt1_red, 8U, rgba);
+        expect(rgba.size() == 64U && rgba[0] == 255U && rgba[1] == 0U && rgba[2] == 0U && rgba[3] == 255U &&
+                   rgba[60] == 255U && rgba[63] == 255U,
+               "Mali: upload_texture_level DXT1 decodes to valid RGBA8 instead of raw bytes");
+
+        // Solid green 4x4 DXT3 block with half alpha (0x88 -> 0x88):
+        const std::array<std::uint8_t, 16> dxt3_green = {
+            0x88U, 0x88U, 0x88U, 0x88U, 0x88U, 0x88U, 0x88U, 0x88U,
+            0xE0U, 0x07U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        };
+        decode_d3d9_surface_level_rgba8(0x33545844U, 4U, 4U, dxt3_green, 16U, rgba);
+        expect(rgba.size() == 64U && rgba[0] == 0U && rgba[1] == 255U && rgba[2] == 0U && rgba[3] == 0x88U,
+               "Mali: upload_texture_level DXT3 decodes color and explicit alpha to RGBA8");
+
+        // Solid blue 4x4 DXT5 block with alpha0 = 0x40, alpha1 = 0x40, indices = 0:
+        const std::array<std::uint8_t, 16> dxt5_blue = {
+            0x40U, 0x40U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x1FU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        };
+        decode_d3d9_surface_level_rgba8(0x35545844U, 4U, 4U, dxt5_blue, 16U, rgba);
+        expect(rgba.size() == 64U && rgba[0] == 0U && rgba[1] == 0U && rgba[2] == 255U && rgba[3] == 0x40U,
+               "Mali: upload_texture_level DXT5 decodes color and interpolated alpha to RGBA8");
+    }
+
+    // 4. Mock Mali-G57 MC2 backend report, low-memory profile, and trim_memory() safety.
+    {
+        auto loader = std::make_shared<VulkanDriverLoader>();
+        VulkanMockConfig mcfg{};
+        mcfg.mode = DriverMode::system;
+        mcfg.device_name = "Mali-G57 MC2";
+        mcfg.vendor_id = 0x13B5U;
+        mcfg.device_id = 0x9091U;
+        mcfg.driver_version = (32U << 22U) | (1U << 12U);
+        mcfg.texture_compression_bc = false;
+        mcfg.direct_icd = false;
+        VulkanDriverProbeResult probe{};
+        expect(loader->load_mock_icd(mcfg) && loader->probe_and_create_device(probe) &&
+                   probe.is_mali && probe.mali_arch == MaliArchitecture::valhall && probe.mali_legacy_ddk,
+               "Mali: VulkanDriverLoader probe reports Mali-G57 Valhall legacy DDK metadata");
+
+        VulkanD3d9Config vcfg{};
+        vcfg.low_memory_mode = true;
+        vcfg.present_mode = "mailbox";
+        VulkanD3d9Backend backend(loader, vcfg);
+        std::string err;
+        expect(backend.init(1280U, 720U, 21U, 75U, &err), "Mali: VulkanD3d9Backend init succeeds on Mali-G57 mock");
+        const auto& rep = backend.report();
+        const std::string summary = rep.format_summary();
+        expect(rep.is_mali && rep.low_memory_mode &&
+                   summary.find("mali:") != std::string::npos &&
+                   summary.find("low-RAM profile") != std::string::npos,
+               "Mali: D3d9DriverReport surfaces Mali profile and low-RAM mode in summary");
+        backend.trim_memory();
+    }
+}
+
 }  // namespace
 
 namespace wse::selftest {
@@ -5440,6 +5555,7 @@ int run_platform_suite(const char* fixture_path) {
     test_r5a_vulkan_d3d9_backend();
     test_r5b_caching_vfs_and_stamps();
     test_frame_presenter();
+    test_mali_support_and_low_memory();
     if (failures != 0) {
         std::printf("platform tests: FAIL (%d)\n", failures);
         return 1;

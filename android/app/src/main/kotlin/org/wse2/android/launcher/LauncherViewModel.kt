@@ -1020,6 +1020,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val icdPath = if (mode == "system") "" else (prefs().getString(KEY_DRIVER_PATH_PREFIX + mode, "") ?: "")
         val moduleName = _modulesState.value.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
         val maxTex = _settingsState.value.performance?.maxTextureSize ?: 0
+        val presentMode = _settingsState.value.performance?.presentModeKey ?: "fifo"
         val capHz = _settingsState.value.performance?.frameRateCapHz ?: 60
         val targetFps = if (capHz <= 0) 120 else capHz.coerceIn(30, 120)
         val shaderCache = File(app.cacheDir, "mesa_shader_cache").apply { mkdirs() }
@@ -1067,7 +1068,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 targetFps = modPic.targetFps,
                                 strictTso = _strictTso.value,
                                 recordPgoProfile = _recordPgoProfile.value,
-                                showFpsOverlay = _showFpsOverlay.value
+                                showFpsOverlay = _showFpsOverlay.value,
+                                presentMode = presentMode
                             )
                         )
                     }
@@ -1453,6 +1455,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateSerialKeys(keys: WarbandSerialKeys) {
+        val cleaned = WarbandSerialKeys(
+            warband = keys.warband.trim(),
+            napoleonicWars = keys.napoleonicWars.trim(),
+            vikingConquest = keys.vikingConquest.trim()
+        )
+        _settingsState.value = _settingsState.value.copy(serialKeys = cleaned)
+        val filesDir = app.filesDir
+        settingsExecutor.execute {
+            val ok = WarbandKeysStore.save(filesDir, cleaned)
+            mainHandler.post {
+                if (isCleared.get()) return@post
+                emitToast(
+                    AppLanguage.getString(
+                        app,
+                        if (ok) R.string.settings_mp_keys_saved else R.string.vm_toast_game_settings_save_failed
+                    )
+                )
+            }
+        }
+    }
+
     fun resetRglConfigToDefaults() {
         val filesDir = app.filesDir
         val mod = activeModuleFolderName()
@@ -1599,6 +1623,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             RglConfigStore.activateModuleConfig(filesDir, moduleName)
             val (loaded, source) = RglConfigStore.loadForModule(filesDir, moduleName)
             val cfg = if (source == RglConfigSource.LOADED) onDemandTexturesOnce(filesDir, moduleName, loaded) else loaded
+            val serialKeys = WarbandKeysStore.load(filesDir)
             // Defaults for a missing file are what the exe would write; an unreadable file is kept
             // (save moves it aside) and is not taken as the state on disk.
             rglOnDisk = if (source == RglConfigSource.LOADED) cfg else null
@@ -1609,7 +1634,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 _settingsState.value = _settingsState.value.copy(
                     rglConfig = cfg,
                     rglConfigReady = source == RglConfigSource.LOADED,
-                    rglConfigPath = path
+                    rglConfigPath = path,
+                    serialKeys = serialKeys
                 )
             }
         }

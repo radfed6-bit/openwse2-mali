@@ -149,6 +149,23 @@
     <string name="settings_invert_up_down_look">Invert up-down look</string>
     <string name="settings_framerate_independent_camera">Frame-rate independent camera</string>
 
+    <string name="settings_section_multiplayer">Multiplayer &amp; network</string>
+    <string name="settings_mp_network_title">Network &amp; CD-keys</string>
+    <string name="settings_mp_network_subtitle_keys">HTTPS master server, FastDL &amp; serial keys (%1$d saved)</string>
+    <string name="settings_mp_network_subtitle_default">HTTPS master server, FastDL &amp; retail serial keys</string>
+    <string name="settings_mp_secure_master">Secure master server (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">Use HTTPS when querying the TaleWorlds server list</string>
+    <string name="settings_mp_auto_client_port">Auto-select client UDP port</string>
+    <string name="settings_mp_auto_client_port_supporting">Recommended on mobile data and Wi-Fi NAT</string>
+    <string name="settings_mp_fastdl">FastDL map downloads</string>
+    <string name="settings_mp_fastdl_supporting">Allow servers to download custom maps via HTTP/HTTPS</string>
+    <string name="settings_mp_cdkeys_hint">Enter your own retail serial keys (stored locally in NTUSER.DAT for Warband / DLC multiplayer servers).</string>
+    <string name="settings_mp_key_warband">Mount &amp; Blade: Warband CD-key</string>
+    <string name="settings_mp_key_nw">Napoleonic Wars DLC CD-key</string>
+    <string name="settings_mp_key_vc">Viking Conquest DLC CD-key</string>
+    <string name="settings_mp_save_keys_button">Save CD-keys</string>
+    <string name="settings_mp_keys_saved">CD-keys saved to registry</string>
+
     <string name="settings_section_cheats">Cheats</string>
     <string name="settings_cheats_supporting">Turns on Warband\'s cheat keys and the cheats menu</string>
 

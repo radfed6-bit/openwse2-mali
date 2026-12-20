@@ -68,7 +68,12 @@ inline void add_source(const ReadFn& read, const std::string& dir, const std::st
     for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (seen.count(low) != 0U) return;
     std::vector<std::uint8_t> bytes;
-    if (!read(dir + name, bytes)) return;
+    // Try the source's own directory first, then fall back to the game root directory: DLC modules
+    // such as Napoleonic Wars ship a module-local `postFX.fx` that `#include`s `postFX_WSE2.fx`,
+    // `Fxaa3_11.h`, and `SMAA.hlsl` from the Warband root folder.
+    if (!read(dir + name, bytes)) {
+        if (dir.empty() || !read(name, bytes)) return;
+    }
     seen.insert(std::move(low));
     h = fnv1a(h, bytes.data(), bytes.size());
     for (const std::string& inc : includes(bytes)) add_source(read, dir, inc, seen, h);

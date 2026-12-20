@@ -224,7 +224,91 @@ object R4Native {
     @JvmStatic
     external fun nativeGetDetectedModControlsJson(): String
 
-    /** Releases idle allocator pages back to Android under memory pressure (`mallopt(M_PURGE)`). */
+    /** Releases idle allocator pages and Vulkan ring slack back to Android under memory pressure. */
     @JvmStatic
     external fun nativeTrimMemory()
+
+    /** Sets the requested Vulkan swapchain present mode ("fifo", "mailbox", "immediate", "fifo_relaxed"). */
+    @JvmStatic
+    external fun nativeSetPresentMode(mode: String)
+
+    /**
+     * Performs an HTTP/HTTPS request on behalf of native `WINHTTP.dll` / `URLDownloadToFileA`
+     * shims using Android's system TLS stack (`HttpURLConnection`).
+     *
+     * Returns `[4-byte little-endian HTTP status][response body bytes]`, or `null` on transport error.
+     */
+    @JvmStatic
+    fun httpRequest(
+        method: String,
+        url: String,
+        extraHeaders: String,
+        body: ByteArray?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): ByteArray? {
+        return try {
+            var currentUrl = url
+            var currentMethod = method.ifBlank { "GET" }.uppercase(java.util.Locale.US)
+            var currentBody = body
+            var hops = 0
+            while (hops < 6) {
+                val conn = (java.net.URL(currentUrl).openConnection() as? java.net.HttpURLConnection)
+                    ?: return null
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = currentMethod
+                conn.connectTimeout = if (connectTimeoutMs > 0) connectTimeoutMs else 15_000
+                conn.readTimeout = if (readTimeoutMs > 0) readTimeoutMs else 20_000
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                if (extraHeaders.isNotBlank()) {
+                    for (line in extraHeaders.split("\r\n", "\n")) {
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val k = line.substring(0, colon).trim()
+                            val v = line.substring(colon + 1).trim()
+                            if (k.isNotEmpty() && !k.equals("Host", ignoreCase = true) &&
+                                !k.equals("Content-Length", ignoreCase = true)
+                            ) {
+                                conn.setRequestProperty(k, v)
+                            }
+                        }
+                    }
+                }
+                if (currentBody != null && currentBody.isNotEmpty()) {
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(currentBody.size)
+                    conn.outputStream.use { it.write(currentBody) }
+                }
+                val status = conn.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location")?.trim()
+                    conn.disconnect()
+                    if (!loc.isNullOrEmpty()) {
+                        currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
+                        if (status == 303) {
+                            currentMethod = "GET"
+                            currentBody = null
+                        }
+                        hops += 1
+                        continue
+                    }
+                }
+                val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+                val data = stream?.use { it.readBytes() } ?: ByteArray(0)
+                conn.disconnect()
+                val out = ByteArray(4 + data.size)
+                out[0] = (status and 0xFF).toByte()
+                out[1] = ((status ushr 8) and 0xFF).toByte()
+                out[2] = ((status ushr 16) and 0xFF).toByte()
+                out[3] = ((status ushr 24) and 0xFF).toByte()
+                if (data.isNotEmpty()) {
+                    System.arraycopy(data, 0, out, 4, data.size)
+                }
+                return out
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
 }

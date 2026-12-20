@@ -995,12 +995,22 @@ Java_org_wse2_android_WseSafBridge_nativeProbeVulkanAndRenderMesh(JNIEnv* env,
     }
     summary.append(": ");
     summary.append(probe.device_name);
+    if (probe.is_mali && !probe.mali_profile.empty()) {
+        summary.append("\nARM Mali: ");
+        summary.append(probe.mali_profile);
+        if (probe.device_local_heap_bytes > 0ULL) {
+            const std::uint64_t heap_mib = probe.device_local_heap_bytes / (1024ULL * 1024ULL);
+            summary.append(" | heap ");
+            summary.append(std::to_string(heap_mib));
+            summary.append(" MiB");
+        }
+    }
     summary.append("\nAPI device ");
     summary.append(wse::platform::format_vulkan_version(probe.api_version));
     summary.append(" / instance ");
     summary.append(wse::platform::format_vulkan_version(probe.instance_api_version));
     summary.append(" | BC textures: ");
-    summary.append(probe.texture_compression_bc ? "yes" : "no (CPU decode)");
+    summary.append(probe.texture_compression_bc ? "yes" : "no (ETC2/RGBA8)");
     summary.append(" | max 2D ");
     summary.append(std::to_string(probe.max_image_dimension_2d));
     summary.append("\n64x64 CPU reference frame hash=");

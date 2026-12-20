@@ -293,7 +293,8 @@ data class SettingsUiState(
     val hasPhoneGyro: Boolean = false,
     val rglConfig: RglConfigState = RglConfigState(),
     val rglConfigReady: Boolean = false,
-    val rglConfigPath: String = "Documents/Mount&Blade Warband WSE2/rgl_config.ini"
+    val rglConfigPath: String = "Documents/Mount&Blade Warband WSE2/rgl_config.ini",
+    val serialKeys: WarbandSerialKeys = WarbandSerialKeys()
 )
 
 data class DriverUiState(
@@ -409,6 +410,7 @@ sealed interface LauncherEvent {
         val targetFps: Int = 60,
         val strictTso: Boolean = false,
         val recordPgoProfile: Boolean = false,
-        val showFpsOverlay: Boolean = false
+        val showFpsOverlay: Boolean = false,
+        val presentMode: String = "fifo"
     ) : LauncherEvent
 }

@@ -22,6 +22,33 @@ namespace wse::platform {
 
 struct VulkanRawHandles;
 
+enum class MaliArchitecture : std::uint8_t {
+    none = 0,
+    midgard,
+    bifrost,
+    valhall,
+    fifth_gen,
+};
+
+struct MaliGpuInfo {
+    bool is_mali = false;
+    MaliArchitecture arch = MaliArchitecture::none;
+    bool is_panvk = false;
+    // True for proprietary ARM Mali DDK <= r38 (e.g. Mali-G57 MC2 r32p1 on Helio G99 / Galaxy A07 4G),
+    // which benefits from strict pipeline-cache header validation, sampler-budget clamping, and
+    // conservative low-RAM Vulkan block sizing.
+    bool is_legacy_ddk = false;
+    std::uint32_t ddk_release = 0;  // ARM proprietary DDK major release (e.g. 32 for r32p1), 0 if PanVK/unknown
+    std::uint32_t ddk_patch = 0;
+    std::string arch_name{};
+    std::string profile_note{};
+};
+
+[[nodiscard]] MaliGpuInfo classify_mali_gpu(std::uint32_t vendor_id,
+                                            std::string_view device_name,
+                                            std::uint32_t driver_version,
+                                            DriverMode mode);
+
 struct VulkanDriverProbeResult {
     bool ok = false;
     DriverMode mode = DriverMode::system;
@@ -62,6 +89,11 @@ struct VulkanDriverProbeResult {
     bool ahb_external_memory_enabled = false;
     bool queue_family_foreign_enabled = false;
     bool external_semaphore_fd_enabled = false;
+    bool is_mali = false;
+    MaliArchitecture mali_arch = MaliArchitecture::none;
+    bool mali_legacy_ddk = false;
+    std::uint64_t device_local_heap_bytes = 0;
+    std::string mali_profile{};
     std::string presentation_note{};
     std::string device_name{};
     std::string loaded_library{};

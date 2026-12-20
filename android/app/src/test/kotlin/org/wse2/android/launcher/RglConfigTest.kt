@@ -415,4 +415,58 @@ class RglConfigTest {
         ).joinToString("\r\n", postfix = "\r\n")
         assertEquals(camExpected, RglConfigCodec.serialize(parsed.copy(frameRateIndependentCamera = false)))
     }
+
+    @Test
+    fun networkKeysRoundTripAndPreserveExistingLines() {
+        val sample = listOf(
+            "[Network]",
+            "bSecureMasterServerConnection=true",
+            "bAutoSelectClientPort=false",
+            "bFastDL=false",
+            "iServerPort=7240"
+        ).joinToString("\r\n", postfix = "\r\n")
+        val parsed = RglConfigCodec.parse(sample)
+        assertTrue(parsed.secureMasterServerConnection)
+        assertFalse(parsed.autoSelectClientPort)
+        assertFalse(parsed.fastDl)
+        assertEquals(sample, RglConfigCodec.serialize(parsed))
+
+        val updated = RglConfigCodec.serialize(parsed.copy(fastDl = true, secureMasterServerConnection = false))
+        assertTrue(updated.contains("bSecureMasterServerConnection=false"))
+        assertTrue(updated.contains("bFastDL=true"))
+        assertTrue(updated.contains("iServerPort=7240"))
+    }
+
+    @Test
+    fun warbandSerialKeysRoundTripInNtuserDatPreservingOtherEntries() {
+        val dir = tempFilesDir()
+        val hive = WarbandKeysStore.hiveFile(dir)
+        hive.parentFile!!.mkdirs()
+        hive.writeText(
+            "; WSE2 Android registry (shim_advapi.h): K <key>, V <type> <hex data> <name>\n" +
+                "K HKEY_CURRENT_USER\\Software\\OtherApp\n" +
+                "V 4 01000000 flag\n",
+            Charsets.UTF_8
+        )
+        val keys = WarbandSerialKeys(
+            warband = "ABCD-EFGH-IJKL-MNOP",
+            napoleonicWars = "1111-2222-3333-4444",
+            vikingConquest = ""
+        )
+        assertTrue(WarbandKeysStore.save(dir, keys))
+        val reloaded = WarbandKeysStore.load(dir)
+        assertEquals("ABCD-EFGH-IJKL-MNOP", reloaded.warband)
+        assertEquals("1111-2222-3333-4444", reloaded.napoleonicWars)
+        assertEquals("", reloaded.vikingConquest)
+        assertEquals(2, reloaded.configuredCount)
+
+        val raw = hive.readText(Charsets.UTF_8)
+        assertTrue(raw.contains("K HKEY_CURRENT_USER\\Software\\OtherApp"))
+        assertTrue(raw.contains("V 4 01000000 flag"))
+        assertTrue(raw.contains("K HKEY_CURRENT_USER\\Software\\MountAndBladeWarbandKeys"))
+        assertTrue(raw.contains(" serial_key\n"))
+        assertTrue(raw.contains(" serial_key_nw\n"))
+        assertFalse(raw.contains(" serial_key_vc\n"))
+        dir.deleteRecursively()
+    }
 }

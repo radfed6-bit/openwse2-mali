@@ -510,6 +510,20 @@ private:
         case 13: if (!need(2)) break; write(d, "vec4(greaterThanEqual(" + src(sv[0]) + ", " + src(sv[1]) + "))"); return true;  // sge
         case 14: if (!need(1)) break; write(d, "vec4(exp2(" + scalar(sv[0]) + "))"); return true;            // exp
         case 15: if (!need(1)) break; write(d, "vec4(log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))"); return true;  // log
+        case 16: {                                                                                             // lit
+            if (!need(1)) break;
+            const std::string v = src(sv[0]);
+            write(d, "vec4(1.0, max((" + v + ").x, 0.0), (((" + v + ").x > 0.0 && (" + v +
+                         ").y > 0.0) ? pow((" + v + ").y, clamp((" + v + ").w, -128.0, 128.0)) : 0.0), 1.0)");
+            return true;
+        }
+        case 17: {                                                                                             // dst
+            if (!need(2)) break;
+            const std::string a = src(sv[0]);
+            const std::string b = src(sv[1]);
+            write(d, "vec4(1.0, (" + a + ").y * (" + b + ").y, (" + a + ").z, (" + b + ").w)");
+            return true;
+        }
         case 18: if (!need(3)) break; write(d, "mix(" + src(sv[2]) + ", " + src(sv[1]) + ", " + src(sv[0]) + ")"); return true;  // lrp
         case 19: if (!need(1)) break; write(d, "fract(" + src(sv[0]) + ")"); return true;                    // frc
         case 32: if (!need(2)) break; write(d, "vec4(exp2(" + scalar(sv[1]) + " * log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38))))"); return true;  // pow
@@ -549,7 +563,28 @@ private:
             write(d, e);
             return true;
         }
-        case 79: case 95: {                                                                                    // texldl
+        case 78: {                                                                                             // expp (SM1/SM2 partial-precision exp2)
+            if (!need(1)) break;
+            const std::string w = scalar(sv[0]);
+            if (s_.major <= 1) {
+                write(d, "vec4(exp2(floor(" + w + ")), (" + w + ") - floor(" + w + "), exp2(" + w + "), 1.0)");
+            } else {
+                write(d, "vec4(exp2(" + w + "))");
+            }
+            return true;
+        }
+        case 79: {                                                                                             // logp (1 src) or texldl alias (2 src)
+            if (sv.size() == 1U) {
+                write(d, "vec4(log2(max(abs(" + scalar(sv[0]) + "), 1.17549435e-38)))");
+                return true;
+            }
+            if (!need(2)) break;
+            const std::string e = sample(sv[0], sv[1], 0, 1, {});
+            if (e.empty()) return fail("bad sampler");
+            write(d, e);
+            return true;
+        }
+        case 95: {                                                                                             // texldl
             if (!need(2)) break;
             const std::string e = sample(sv[0], sv[1], 0, 1, {});
             if (e.empty()) return fail("bad sampler");

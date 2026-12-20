@@ -71,6 +71,7 @@
 #include "wse/recomp/shim_fmod_steam.h"
 #include "wse/recomp/shim_files.h"
 #include "wse/recomp/shim_memory.h"
+#include "wse/recomp/shim_net.h"
 #include "wse/recomp/shim_system.h"
 #include "wse/recomp/shim_user32.h"
 
@@ -1114,6 +1115,7 @@ void start_memory_logger() {
     }).detach();
 }
 ANativeWindow* g_pending_window = nullptr;
+std::string g_present_mode = "fifo";
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
 std::atomic<bool> g_notified_first_frame{false};
 
@@ -1486,6 +1488,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     wse::recomp::shim::User32::created_hook() = nullptr;
     wse::recomp::shim::SystemDlls::created_hook() = nullptr;
     wse::recomp::shim::FmodSteam::created_hook() = nullptr;
+    wse::recomp::shim::Net::created_hook() = nullptr;
     return run_startup_common(env, bridge, jstring_to_utf8(env, jcopy_dir), work, jstring_to_utf8(env, jmodule),
                               jobs, frames, nullptr);
 }
@@ -1671,6 +1674,24 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     }
     cfg.native_window = init_win;
     cfg.custom_driver_shared_buffers = (custom_driver_shared_buffers == JNI_TRUE);
+    {
+        const std::lock_guard<std::mutex> lock(g_vk_m);
+        cfg.present_mode = g_present_mode;
+    }
+    // Auto-enable low-RAM Vulkan block/ring sizing on <= 4.5 GiB phones (e.g. 4 GB Samsung Galaxy A07 4G).
+    {
+        const long pages = ::sysconf(_SC_PHYS_PAGES);
+        const long page_sz = ::sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && page_sz > 0) {
+            const std::uint64_t total_ram =
+                static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_sz);
+            if (total_ram <= 4800ULL * 1024ULL * 1024ULL) {
+                cfg.low_memory_mode = true;
+                report("memory: total RAM " + std::to_string(total_ram / (1024ULL * 1024ULL)) +
+                       " MiB <= 4800 MiB -> enabling low-memory Mali/Vulkan profile\n");
+            }
+        }
+    }
     const float resolved_target_fps = std::clamp(static_cast<float>(target_fps), 30.0F, 120.0F);
     cfg.target_fps = resolved_target_fps;
     cfg.sharpness = std::max(0.0F, static_cast<float>(sharpness));
@@ -2222,6 +2243,112 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     wse::recomp::shim::SystemDlls::created_hook() = [](wse::recomp::shim::SystemDlls& sys) {
         sys.input_hub = &wse::recomp::shim::RecompInputHub::shared();
     };
+    // Enable live Winsock2 + Android HttpURLConnection (HTTPS/HTTP) + FastDL file writes for multiplayer.
+    jclass r4_native_global = nullptr;
+    jmethodID mid_http_req = nullptr;
+    if (vm != nullptr && env != nullptr) {
+        if (jclass local_cls = env->FindClass("org/wse2/android/launcher/R4Native"); local_cls != nullptr) {
+            r4_native_global = static_cast<jclass>(env->NewGlobalRef(local_cls));
+            mid_http_req = env->GetStaticMethodID(
+                local_cls, "httpRequest",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BII)[B");
+            if (clear_if_exception(env)) mid_http_req = nullptr;
+            env->DeleteLocalRef(local_cls);
+        } else {
+            (void)clear_if_exception(env);
+        }
+    }
+    wse::recomp::shim::Net::created_hook() = [vm, r4_native_global, mid_http_req](wse::recomp::shim::Net& net) {
+        net.config.online = true;
+        if (vm != nullptr && r4_native_global != nullptr && mid_http_req != nullptr) {
+            net.config.http_transport = [vm, r4_native_global, mid_http_req](
+                                            const std::string& method,
+                                            const std::string& url,
+                                            const std::string& extra_headers,
+                                            std::span<const std::uint8_t> body,
+                                            int connect_timeout_ms,
+                                            int read_timeout_ms,
+                                            wse::recomp::shim::NetHttpResponse& out) -> bool {
+                JNIEnv* jenv = nullptr;
+                bool attached = false;
+                if (vm->GetEnv(reinterpret_cast<void**>(&jenv), JNI_VERSION_1_6) != JNI_OK || jenv == nullptr) {
+                    if (vm->AttachCurrentThread(&jenv, nullptr) != JNI_OK || jenv == nullptr) return false;
+                    attached = true;
+                }
+                bool ok = false;
+                jstring jmethod = utf8_to_jstring(jenv, method);
+                jstring jurl = utf8_to_jstring(jenv, url);
+                jstring jhdrs = utf8_to_jstring(jenv, extra_headers);
+                jbyteArray jbody = nullptr;
+                if (!body.empty()) {
+                    jbody = jenv->NewByteArray(static_cast<jsize>(body.size()));
+                    if (jbody != nullptr) {
+                        jenv->SetByteArrayRegion(jbody, 0, static_cast<jsize>(body.size()),
+                                                 reinterpret_cast<const jbyte*>(body.data()));
+                    }
+                }
+                auto jres = static_cast<jbyteArray>(jenv->CallStaticObjectMethod(
+                    r4_native_global, mid_http_req, jmethod, jurl, jhdrs, jbody,
+                    static_cast<jint>(connect_timeout_ms), static_cast<jint>(read_timeout_ms)));
+                if (!clear_if_exception(jenv) && jres != nullptr) {
+                    const jsize rlen = jenv->GetArrayLength(jres);
+                    if (rlen >= 4) {
+                        std::vector<std::uint8_t> raw(static_cast<std::size_t>(rlen));
+                        jenv->GetByteArrayRegion(jres, 0, rlen, reinterpret_cast<jbyte*>(raw.data()));
+                        std::uint32_t st = 0;
+                        std::memcpy(&st, raw.data(), 4U);
+                        out.status = static_cast<int>(st);
+                        out.body.assign(raw.begin() + 4, raw.end());
+                        ok = true;
+                    }
+                }
+                if (jres != nullptr) jenv->DeleteLocalRef(jres);
+                if (jbody != nullptr) jenv->DeleteLocalRef(jbody);
+                if (jhdrs != nullptr) jenv->DeleteLocalRef(jhdrs);
+                if (jurl != nullptr) jenv->DeleteLocalRef(jurl);
+                if (jmethod != nullptr) jenv->DeleteLocalRef(jmethod);
+                if (attached) vm->DetachCurrentThread();
+                return ok;
+            };
+        }
+        net.config.write_file = [](const std::string& guest_path, std::span<const std::uint8_t> data) -> bool {
+            wse::platform::Vfs* uvfs = nullptr;
+            {
+                const std::lock_guard<std::mutex> lock(g_audio_m);
+                uvfs = g_audio_user_vfs;
+            }
+            if (uvfs == nullptr || guest_path.empty()) return false;
+            std::string p = guest_path;
+            for (char& c : p) {
+                if (c == '\\') c = '/';
+            }
+            std::string low = p;
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (std::string_view prefix : {"c:/users/player/", "c:/wse2/"}) {
+                if (low.rfind(prefix, 0U) == 0U) {
+                    p = p.substr(prefix.size());
+                    break;
+                }
+            }
+            while (!p.empty() && p.front() == '/') p.erase(p.begin());
+            // Reject path traversal outside the user VFS root.
+            std::string clean;
+            std::size_t pos = 0U;
+            while (pos < p.size()) {
+                const std::size_t slash = p.find('/', pos);
+                const std::string_view seg = (slash == std::string::npos)
+                                                 ? std::string_view(p).substr(pos)
+                                                 : std::string_view(p).substr(pos, slash - pos);
+                pos = (slash == std::string::npos) ? p.size() : slash + 1U;
+                if (seg.empty() || seg == "." || seg == "..") continue;
+                if (!clean.empty()) clean.push_back('/');
+                clean.append(seg);
+            }
+            if (clean.empty()) return false;
+            (void)wse::platform::make_parent_dirs(*uvfs, clean);
+            return uvfs->write_file(clean, data);
+        };
+    };
     const bool audio_std = fs::exists(work / "audio_std.on", ec);
     wse::recomp::shim::FmodSteam::created_hook() = [audio_std](wse::recomp::shim::FmodSteam& fmod) {
         const std::lock_guard<std::mutex> lock(g_audio_m);
@@ -2665,7 +2792,23 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeTrimMemory(JNIEnv*, jclass) {
+    std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
+    {
+        const std::lock_guard<std::mutex> lock(g_vk_m);
+        bk = g_vk_backend;
+    }
+    if (bk) {
+        bk->trim_memory();
+    }
 #if defined(__ANDROID__) && defined(M_PURGE)
     (void)mallopt(M_PURGE, 0);
 #endif
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetPresentMode(
+    JNIEnv* env, jclass, jstring jmode) {
+    std::string m = jstring_to_utf8(env, jmode);
+    if (m.empty()) m = "fifo";
+    const std::lock_guard<std::mutex> lock(g_vk_m);
+    g_present_mode = std::move(m);
 }

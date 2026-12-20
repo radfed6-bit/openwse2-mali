@@ -358,6 +358,34 @@ void convert_d3d9_level_to_rgba8(std::uint32_t fmt, std::uint32_t w, std::uint32
                                  std::vector<std::uint8_t>& out) {
     out.assign(static_cast<std::size_t>(w) * h * 4U, 0);
     if (src.empty() || w == 0U || h == 0U) return;
+    if (is_dxt_d3dfmt(fmt)) {
+        wse::asset::DdsImageView view{};
+        view.width = w;
+        view.height = h;
+        view.mip_count = 1U;
+        view.face_count = 1U;
+        if (fmt == 0x31545844U) {
+            view.format = wse::asset::DdsFormat::BC1_UNORM;
+        } else if (fmt == 0x32545844U || fmt == 0x33545844U) {
+            view.format = wse::asset::DdsFormat::BC2_UNORM;
+        } else {
+            view.format = wse::asset::DdsFormat::BC3_UNORM;
+        }
+        const std::uint32_t bw = std::max<std::uint32_t>(1U, (w + 3U) / 4U);
+        const std::uint32_t block_bytes = (view.format == wse::asset::DdsFormat::BC1_UNORM) ? 8U : 16U;
+        const std::uint32_t min_pitch = bw * block_bytes;
+        wse::asset::DdsMipSlice slice{};
+        slice.width = w;
+        slice.height = h;
+        slice.row_pitch = (row_pitch >= min_pitch) ? row_pitch : min_pitch;
+        slice.data = std::span<const std::byte>(reinterpret_cast<const std::byte*>(src.data()), src.size());
+        view.slices.push_back(slice);
+        std::vector<std::uint8_t> decoded;
+        if (wse::asset::decode_dds_mip_rgba8(view, 0U, 0U, decoded) && decoded.size() == out.size()) {
+            out = std::move(decoded);
+        }
+        return;
+    }
     for (std::uint32_t y = 0; y < h; ++y) {
         const std::size_t row_off = static_cast<std::size_t>(y) * row_pitch;
         if (row_off >= src.size()) break;
@@ -365,6 +393,14 @@ void convert_d3d9_level_to_rgba8(std::uint32_t fmt, std::uint32_t w, std::uint32
         const std::size_t rem = src.size() - row_off;
         std::uint8_t* d = out.data() + static_cast<std::size_t>(y) * w * 4U;
         switch (fmt) {
+        case 20:  // D3DFMT_R8G8B8 (24-bit BGR)
+            for (std::uint32_t x = 0; x < w && static_cast<std::size_t>(x) * 3U + 3U <= rem; ++x) {
+                d[4 * x + 0] = r[3 * x + 2];
+                d[4 * x + 1] = r[3 * x + 1];
+                d[4 * x + 2] = r[3 * x + 0];
+                d[4 * x + 3] = 255U;
+            }
+            break;
         case 21:  // D3DFMT_A8R8G8B8 (BGRA)
             for (std::uint32_t x = 0; x < w && static_cast<std::size_t>(x) * 4U + 4U <= rem; ++x) {
                 d[4 * x + 0] = r[4 * x + 2];
@@ -396,6 +432,31 @@ void convert_d3d9_level_to_rgba8(std::uint32_t fmt, std::uint32_t w, std::uint32
                 d[4 * x + 1] = static_cast<std::uint8_t>((g6 << 2) | (g6 >> 4));
                 d[4 * x + 2] = static_cast<std::uint8_t>((b5 << 3) | (b5 >> 2));
                 d[4 * x + 3] = 255U;
+            }
+            break;
+        case 25:  // D3DFMT_A1R5G5B5
+            for (std::uint32_t x = 0; x < w && static_cast<std::size_t>(x) * 2U + 2U <= rem; ++x) {
+                const std::uint16_t p = static_cast<std::uint16_t>(r[2 * x] | (r[2 * x + 1] << 8));
+                const std::uint8_t r5 = static_cast<std::uint8_t>((p >> 10) & 0x1FU);
+                const std::uint8_t g5 = static_cast<std::uint8_t>((p >> 5) & 0x1FU);
+                const std::uint8_t b5 = static_cast<std::uint8_t>(p & 0x1FU);
+                d[4 * x + 0] = static_cast<std::uint8_t>((r5 << 3) | (r5 >> 2));
+                d[4 * x + 1] = static_cast<std::uint8_t>((g5 << 3) | (g5 >> 2));
+                d[4 * x + 2] = static_cast<std::uint8_t>((b5 << 3) | (b5 >> 2));
+                d[4 * x + 3] = ((p & 0x8000U) != 0U) ? 255U : 0U;
+            }
+            break;
+        case 26:  // D3DFMT_A4R4G4B4
+            for (std::uint32_t x = 0; x < w && static_cast<std::size_t>(x) * 2U + 2U <= rem; ++x) {
+                const std::uint16_t p = static_cast<std::uint16_t>(r[2 * x] | (r[2 * x + 1] << 8));
+                const std::uint8_t a4 = static_cast<std::uint8_t>((p >> 12) & 0x0FU);
+                const std::uint8_t r4 = static_cast<std::uint8_t>((p >> 8) & 0x0FU);
+                const std::uint8_t g4 = static_cast<std::uint8_t>((p >> 4) & 0x0FU);
+                const std::uint8_t b4 = static_cast<std::uint8_t>(p & 0x0FU);
+                d[4 * x + 0] = static_cast<std::uint8_t>((r4 << 4) | r4);
+                d[4 * x + 1] = static_cast<std::uint8_t>((g4 << 4) | g4);
+                d[4 * x + 2] = static_cast<std::uint8_t>((b4 << 4) | b4);
+                d[4 * x + 3] = static_cast<std::uint8_t>((a4 << 4) | a4);
             }
             break;
         case 28:  // D3DFMT_A8
@@ -707,10 +768,14 @@ struct MemAlloc {
 
 class D3d9MemAllocator {
 public:
-    void init(VkDevice dev, const VkProcs* vk, VkPhysicalDevice phys, VkDeviceSize atom_size) noexcept {
+    void init(VkDevice dev, const VkProcs* vk, VkPhysicalDevice phys, VkDeviceSize atom_size,
+              VkDeviceSize buf_block_bytes = kSharedAllocBlockBytes,
+              VkDeviceSize img_block_bytes = kSharedImageBlockBytes) noexcept {
         dev_ = dev;
         vk_ = vk;
         atom_ = std::max<VkDeviceSize>(1U, atom_size);
+        buf_block_bytes_ = std::max<VkDeviceSize>(1024ULL * 1024ULL, buf_block_bytes);
+        img_block_bytes_ = std::max<VkDeviceSize>(1024ULL * 1024ULL, img_block_bytes);
         std::memset(&props_, 0, sizeof(props_));
         if (vk_ != nullptr && vk_->get_phys_mem_props != nullptr && phys != VK_NULL_HANDLE) {
             vk_->get_phys_mem_props(phys, &props_);
@@ -745,7 +810,7 @@ public:
             size = align_up(size, atom_);
         }
 
-        const VkDeviceSize block_bytes = is_image ? kSharedImageBlockBytes : kSharedAllocBlockBytes;
+        const VkDeviceSize block_bytes = is_image ? img_block_bytes_ : buf_block_bytes_;
         const bool try_shared = size <= block_bytes / 2U;
         if (try_shared) {
             for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
@@ -889,6 +954,22 @@ public:
         return find_type(bits, req, pref);
     }
 
+    [[nodiscard]] bool has_memory_type(std::uint32_t bits, VkMemoryPropertyFlags req) const noexcept {
+        return find_type(bits, req, 0U) != UINT32_MAX;
+    }
+
+    // Frees every completely empty shared block (used under Android onTrimMemory pressure).
+    void trim_empty_blocks() noexcept {
+        if (dev_ == VK_NULL_HANDLE || vk_ == nullptr) return;
+        for (std::size_t i = 0; i < blocks_.size(); ++i) {
+            const Block& b = blocks_[i];
+            if (b.memory == VK_NULL_HANDLE || b.dedicated) continue;
+            if (b.free.size() == 1U && b.free[0].off == 0U && b.free[0].len == b.size) {
+                free_block(i);
+            }
+        }
+    }
+
     // Bytes in VkDeviceMemory blocks (reserved) and handed out (in use); of those, in use by
     // images and in host-visible blocks.
     struct Usage {
@@ -979,6 +1060,8 @@ private:
     VkDevice dev_ = VK_NULL_HANDLE;
     const VkProcs* vk_ = nullptr;
     VkDeviceSize atom_ = 1U;
+    VkDeviceSize buf_block_bytes_ = kSharedAllocBlockBytes;
+    VkDeviceSize img_block_bytes_ = kSharedImageBlockBytes;
     VkPhysicalDeviceMemoryProperties props_{};
     std::vector<Block> blocks_;
     std::vector<std::size_t> free_slots_;
@@ -1191,6 +1274,11 @@ struct VulkanD3d9Backend::Impl {
     VkPhysicalDeviceFeatures phys_features{};
     VkDeviceSize min_ubo_align = 256U;
     VkDeviceSize ubo_stride = 4864U;
+    bool low_mem_active = false;
+    VkDeviceSize initial_ubo_ring_bytes = kInitialUboRingBytes;
+    VkDeviceSize staging_flush_bytes = kStagingFlushBytes;
+    std::size_t retired_images_flush = kRetiredImagesFlush;
+    std::size_t max_dyn_instances = kMaxDynInstances;
     std::uint32_t sampler_binding_count = kMaxSamplers;
     VkFormat default_depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
     // Vulkan format for D3DFMT_A16B16G16R16 render targets: R16G16B16A16_UNORM where the device
@@ -2340,6 +2428,41 @@ struct VulkanD3d9Backend::Impl {
             comp_alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
         }
 
+        VkPresentModeKHR chosen_pm = VK_PRESENT_MODE_FIFO_KHR;
+        if (vk.get_phys_surface_present_modes != nullptr) {
+            std::uint32_t pm_cnt = 0U;
+            if (vk.get_phys_surface_present_modes(h.physical_device, vk_surface, &pm_cnt, nullptr) == VK_SUCCESS &&
+                pm_cnt > 0U) {
+                std::vector<VkPresentModeKHR> modes(pm_cnt);
+                if (vk.get_phys_surface_present_modes(h.physical_device, vk_surface, &pm_cnt, modes.data()) ==
+                    VK_SUCCESS) {
+                    modes.resize(pm_cnt);
+                    auto has_mode = [&](VkPresentModeKHR m) {
+                        return std::find(modes.begin(), modes.end(), m) != modes.end();
+                    };
+                    std::string req_pm = config.present_mode;
+                    for (char& c : req_pm) {
+                        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                    }
+                    if (req_pm == "mailbox" && has_mode(VK_PRESENT_MODE_MAILBOX_KHR)) {
+                        chosen_pm = VK_PRESENT_MODE_MAILBOX_KHR;
+                    } else if (req_pm == "immediate" && has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+                        chosen_pm = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                    } else if (req_pm == "fifo_relaxed" && has_mode(VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+                        chosen_pm = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                    } else if (has_mode(VK_PRESENT_MODE_FIFO_KHR)) {
+                        chosen_pm = VK_PRESENT_MODE_FIFO_KHR;
+                    } else {
+                        chosen_pm = modes[0];
+                    }
+                }
+            }
+        }
+        report.present_mode_active = (chosen_pm == VK_PRESENT_MODE_MAILBOX_KHR)        ? "mailbox"
+                                     : (chosen_pm == VK_PRESENT_MODE_IMMEDIATE_KHR)    ? "immediate"
+                                     : (chosen_pm == VK_PRESENT_MODE_FIFO_RELAXED_KHR) ? "fifo_relaxed"
+                                                                                       : "fifo";
+
         VkSwapchainKHR old_sc = swapchain;
         VkSwapchainCreateInfoKHR sci{};
         sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -2353,7 +2476,7 @@ struct VulkanD3d9Backend::Impl {
         sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         sci.preTransform = pre_transform;
         sci.compositeAlpha = comp_alpha;
-        sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        sci.presentMode = chosen_pm;
         sci.clipped = VK_TRUE;
         sci.oldSwapchain = old_sc;
 
@@ -3453,7 +3576,7 @@ struct VulkanD3d9Backend::Impl {
     // are freed once the frames that may read them have finished, instead of waiting for the GPU
     // to go idle on every release (thousands of waits when a battle is left).
     void retire_flush_if_full() {
-        if (retired_bufs.size() >= kRetiredImagesFlush) wait_all_locked();  // frees them
+        if (retired_bufs.size() >= retired_images_flush) wait_all_locked();  // frees them
     }
     void retire_buffer_gpu(BufferObj& b) {
         dyn_sync_shadow(b, false);
@@ -3717,10 +3840,10 @@ struct VulkanD3d9Backend::Impl {
         // Shrink grown UBO and dynamic-geometry rings back to their initial sizes after
         // `kStagingShrinkFrames` quiet frames (the GPU finished this slot's work above, so
         // `ubo_desc_set` can be updated in place without allocating from `ubo_desc_pool`).
-        if (ubo_ring.cap > kInitialUboRingBytes && ubo_ring.cursor < ubo_ring.cap / 4U) {
+        if (ubo_ring.cap > initial_ubo_ring_bytes && ubo_ring.cursor < ubo_ring.cap / 4U) {
             if (++ubo_ring.quiet >= kStagingShrinkFrames) {
                 RingBuf shrunk{};
-                if (create_host_ring(shrunk, kInitialUboRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) {
+                if (create_host_ring(shrunk, initial_ubo_ring_bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &last_error)) {
                     destroy_ring(ubo_ring);
                     ubo_ring = shrunk;
                     update_ubo_desc_set(ubo_desc_set, ubo_ring.buf);
@@ -3789,7 +3912,7 @@ struct VulkanD3d9Backend::Impl {
     bool stage_bytes(std::span<const std::uint8_t> bytes, VkBuffer& out_buf, VkDeviceSize& out_off) {
         const VkDeviceSize aligned = align_up(std::max<VkDeviceSize>(bytes.size(), 16U), 16U);
         if (stage_ring.cursor + aligned > stage_ring.cap) {
-            if (stage_ring.cap >= kStagingFlushBytes && stage_ring.cursor > 0U) {
+            if (stage_ring.cap >= staging_flush_bytes && stage_ring.cursor > 0U) {
                 flush_frame_if_recording();  // the staged copies are done: reuse the ring
                 stage_ring.cursor = 0U;
             }
@@ -3856,7 +3979,7 @@ struct VulkanD3d9Backend::Impl {
             t.mips_dirty = false;
             ++draw_cache_gen;
             if (++retired_views_since_reset < kRetiredViewsPerPoolReset) {
-                if (retired_bufs.size() >= kRetiredImagesFlush) wait_all_locked();  // frees them
+                if (retired_bufs.size() >= retired_images_flush) wait_all_locked();  // frees them
                 return;
             }
             retired_views_since_reset = 0U;
@@ -3897,10 +4020,10 @@ struct VulkanD3d9Backend::Impl {
             for (std::size_t i = 0; i < b.insts.size(); ++i) {
                 if (static_cast<int>(i) != b.cur && !dyn_busy(b.insts[i])) return static_cast<int>(i);
             }
-            if (b.insts.size() < kMaxDynInstances) break;
+            if (b.insts.size() < max_dyn_instances) break;
             wait_all_locked();  // rare: very many discards in flight
         }
-        if (b.insts.size() >= kMaxDynInstances) return -1;
+        if (b.insts.size() >= max_dyn_instances) return -1;
         RingBuf r{};
         if (!create_host_ring(r, std::max<VkDeviceSize>(b.size, 16U),
                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &last_error)) {
@@ -5154,6 +5277,13 @@ void main() {
                 init_data.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             }
         }
+        if (!init_data.empty()) {
+            const std::span<const std::uint8_t, 16> uuid(phys_props.pipelineCacheUUID, 16U);
+            if (!validate_vulkan_pipeline_cache_header(init_data, phys_props.vendorID, phys_props.deviceID, uuid)) {
+                init_data.clear();
+                report.missing_features.push_back("VkPipelineCache(discarded stale)");
+            }
+        }
         VkPipelineCacheCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
         ci.initialDataSize = init_data.size();
@@ -5161,11 +5291,23 @@ void main() {
         if (vk.create_pipeline_cache(h.device, &ci, nullptr, &pipeline_cache) == VK_SUCCESS &&
             pipeline_cache != VK_NULL_HANDLE) {
             report.pipeline_cache_active = true;
-        } else {
-            pipeline_cache = VK_NULL_HANDLE;
-            report.pipeline_cache_active = false;
-            report.missing_features.push_back("VkPipelineCache(fallback none)");
+            return;
         }
+        if (!init_data.empty()) {
+            // Retry with an empty cache so corrupted or driver-incompatible bytes never disable caching.
+            ci.initialDataSize = 0U;
+            ci.pInitialData = nullptr;
+            pipeline_cache = VK_NULL_HANDLE;
+            if (vk.create_pipeline_cache(h.device, &ci, nullptr, &pipeline_cache) == VK_SUCCESS &&
+                pipeline_cache != VK_NULL_HANDLE) {
+                report.pipeline_cache_active = true;
+                report.missing_features.push_back("VkPipelineCache(reset on load error)");
+                return;
+            }
+        }
+        pipeline_cache = VK_NULL_HANDLE;
+        report.pipeline_cache_active = false;
+        report.missing_features.push_back("VkPipelineCache(fallback none)");
     }
 
     [[nodiscard]] std::vector<std::uint8_t> pipeline_cache_data() noexcept {
@@ -5696,6 +5838,19 @@ void main() {
         report.device_id = h.probe.device_id;
         report.max_image_dimension_2d = h.probe.max_image_dimension_2d;
         report.texture_compression_bc = h.probe.texture_compression_bc;
+        report.is_mali = h.probe.is_mali;
+        report.mali_profile = h.probe.mali_profile;
+        // Enable compact allocator blocks & ring thresholds on <= 4.5 GiB devices (such as 4 GB
+        // Mali-G57 phones like Samsung Galaxy A07 4G) or when explicitly requested.
+        constexpr std::uint64_t kLowMemHeapCutoff = 4800ULL * 1024ULL * 1024ULL;
+        low_mem_active = config.low_memory_mode ||
+                         (!h.is_mock && h.probe.device_local_heap_bytes > 0ULL &&
+                          h.probe.device_local_heap_bytes <= kLowMemHeapCutoff);
+        report.low_memory_mode = low_mem_active;
+        initial_ubo_ring_bytes = low_mem_active ? (1ULL * 1024ULL * 1024ULL) : kInitialUboRingBytes;
+        staging_flush_bytes = low_mem_active ? (16ULL * 1024ULL * 1024ULL) : kStagingFlushBytes;
+        retired_images_flush = low_mem_active ? 64U : kRetiredImagesFlush;
+        max_dyn_instances = low_mem_active ? 24U : kMaxDynInstances;
 
         compiler = wse::asset::create_glslang_shader_compiler();
         if (!compiler) {
@@ -5847,7 +6002,9 @@ void main() {
             return false;
         }
 
-        alloc.init(h.device, &vk, h.physical_device, phys_props.limits.nonCoherentAtomSize);
+        const VkDeviceSize buf_blk = low_mem_active ? (4ULL * 1024ULL * 1024ULL) : kSharedAllocBlockBytes;
+        const VkDeviceSize img_blk = low_mem_active ? (2ULL * 1024ULL * 1024ULL) : kSharedImageBlockBytes;
+        alloc.init(h.device, &vk, h.physical_device, phys_props.limits.nonCoherentAtomSize, buf_blk, img_blk);
         initialized = true;
         gpu_ready = true;
 
@@ -5963,13 +6120,13 @@ void main() {
             }
         }
 
-        bool rings_ok = create_host_ring(ubo_ring, kInitialUboRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, err) &&
+        bool rings_ok = create_host_ring(ubo_ring, initial_ubo_ring_bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, err) &&
                         bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, err) &&
                         create_host_ring(dyn_geom_ring, kInitialDynGeomBytes,
                                          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, err);
         for (std::size_t i = 1; rings_ok && i < kFramesInFlight; ++i) {
             FrameSlot& s = slots[i];
-            rings_ok = create_host_ring(s.ubo, kInitialUboRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, err) &&
+            rings_ok = create_host_ring(s.ubo, initial_ubo_ring_bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, err) &&
                        bind_ubo_desc_set(s.ubo.buf, s.ubo_set, err) &&
                        create_host_ring(s.geom, kInitialDynGeomBytes,
                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, err);
@@ -6086,6 +6243,18 @@ void main() {
     }
 
     VkSampler get_sampler(const D3d9SamplerState& s, bool compare = false) {
+        float clamped_bias = std::isfinite(s.lod_bias) ? s.lod_bias : 0.0F;
+        if (phys_props.limits.maxSamplerLodBias > 0.0F) {
+            clamped_bias = std::clamp(clamped_bias, -phys_props.limits.maxSamplerLodBias,
+                                      phys_props.limits.maxSamplerLodBias);
+        } else {
+            clamped_bias = 0.0F;
+        }
+        // Quantize LOD bias to 1/16 steps so minor floating-point noise never exhausts
+        // Mali's maxSamplerAllocationCount limit.
+        clamped_bias = std::round(clamped_bias * 16.0F) / 16.0F;
+        if (clamped_bias == 0.0F) clamped_bias = 0.0F;  // normalize -0.0f
+
         SamplerKey key{};
         key.compare = compare ? 1U : 0U;
         key.addr_u = s.address_u;
@@ -6096,8 +6265,16 @@ void main() {
         key.mip = s.mip_filter;
         key.max_aniso = h.sampler_anisotropy ? s.max_anisotropy : 1U;
         key.border = s.border_color;
-        std::memcpy(&key.lod_bias_bits, &s.lod_bias, 4);
+        std::memcpy(&key.lod_bias_bits, &clamped_bias, 4);
         if (const auto it = sampler_cache.find(key); it != sampler_cache.end()) return it->second;
+
+        // Guard against exhausting VkPhysicalDeviceLimits::maxSamplerAllocationCount (4096 on Mali r32p1).
+        const std::size_t max_samplers = (phys_props.limits.maxSamplerAllocationCount > 64U)
+                                             ? std::min<std::size_t>(phys_props.limits.maxSamplerAllocationCount - 32U, 2048U)
+                                             : 2048U;
+        if (sampler_cache.size() >= max_samplers && default_sampler != VK_NULL_HANDLE) {
+            return default_sampler;
+        }
 
         VkSamplerCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -6107,7 +6284,7 @@ void main() {
         ci.addressModeU = map_address_mode(s.address_u);
         ci.addressModeV = map_address_mode(s.address_v);
         ci.addressModeW = map_address_mode(s.address_w);
-        ci.mipLodBias = s.lod_bias;
+        ci.mipLodBias = clamped_bias;
         const bool want_aniso = h.sampler_anisotropy && (s.min_filter == 3U || s.mag_filter == 3U) && s.max_anisotropy > 1U;
         ci.anisotropyEnable = want_aniso ? VK_TRUE : VK_FALSE;
         ci.maxAnisotropy = want_aniso
@@ -6126,7 +6303,9 @@ void main() {
                          : (s.border_color == 0xFF000000U) ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
                                                             : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         VkSampler smp = VK_NULL_HANDLE;
-        if (vk.create_sampler(h.device, &ci, nullptr, &smp) != VK_SUCCESS) return VK_NULL_HANDLE;
+        if (vk.create_sampler(h.device, &ci, nullptr, &smp) != VK_SUCCESS) {
+            return default_sampler;
+        }
         sampler_cache.emplace(key, smp);
         return smp;
     }
@@ -6630,19 +6809,37 @@ void main() {
         ici.samples = static_cast<VkSampleCountFlagBits>(s.samples);
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         // A multisampled target is only drawn into and resolved (StretchRect), never sampled.
-        ici.usage = s.depth          ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+        // On Mali TBDR GPUs, standalone multisampled depth buffers benefit from transient +
+        // lazily-allocated tile memory so MSAA depth stays on-chip without DRAM backing.
+        const bool try_transient_msaa_depth = report.is_mali && s.depth && s.samples > 1U;
+        ici.usage = s.depth          ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                        (try_transient_msaa_depth ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : 0U))
                     : s.samples > 1U ? (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
                                      : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
-            s.img = VK_NULL_HANDLE;
-            return false;
+            if (try_transient_msaa_depth) {
+                ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
+                    s.img = VK_NULL_HANDLE;
+                    return false;
+                }
+            } else {
+                s.img = VK_NULL_HANDLE;
+                return false;
+            }
         }
         VkMemoryRequirements reqs{};
         vk.get_image_mem_reqs(h.device, s.img, &reqs);
-        if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, s.mem, &last_error) ||
+        const VkMemoryPropertyFlags pref_flags =
+            (try_transient_msaa_depth &&
+             alloc.has_memory_type(reqs.memoryTypeBits,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))
+                ? VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
+                : 0U;
+        if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, pref_flags, s.mem, &last_error) ||
             vk.bind_image_memory(h.device, s.img, s.mem.memory, s.mem.offset) != VK_SUCCESS) {
             vk.destroy_image(h.device, s.img, nullptr);
             s.img = VK_NULL_HANDLE;
@@ -10115,6 +10312,83 @@ void VulkanD3d9Backend::flush_pipeline_cache() noexcept {
         path = impl_->config.pipeline_cache_path;
     }
     if (!path.empty()) (void)write_file_atomic(path, data);
+}
+
+void VulkanD3d9Backend::trim_memory() noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    if (!impl_->gpu_ready) return;
+    impl_->wait_all_locked();
+    auto shrink_stage = [&](Impl::RingBuf& r) {
+        if (r.buf != VK_NULL_HANDLE && r.cursor == 0U) {
+            impl_->destroy_ring(r);
+        }
+    };
+    auto shrink_ubo = [&](Impl::RingBuf& r, VkDescriptorSet ds) {
+        if (r.cap > impl_->initial_ubo_ring_bytes && r.cursor == 0U) {
+            Impl::RingBuf shrunk{};
+            if (impl_->create_host_ring(shrunk, impl_->initial_ubo_ring_bytes,
+                                        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &impl_->last_error)) {
+                impl_->destroy_ring(r);
+                r = shrunk;
+                if (ds != VK_NULL_HANDLE) impl_->update_ubo_desc_set(ds, r.buf);
+            }
+        }
+    };
+    auto shrink_geom = [&](Impl::RingBuf& r) {
+        if (r.cap > kInitialDynGeomBytes && r.cursor == 0U) {
+            Impl::RingBuf shrunk{};
+            if (impl_->create_host_ring(shrunk, kInitialDynGeomBytes,
+                                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                        &impl_->last_error)) {
+                impl_->destroy_ring(r);
+                r = shrunk;
+            }
+        }
+    };
+    shrink_stage(impl_->stage_ring);
+    shrink_ubo(impl_->ubo_ring, impl_->ubo_desc_set);
+    shrink_geom(impl_->dyn_geom_ring);
+    for (std::size_t i = 0; i < kFramesInFlight; ++i) {
+        if (i == impl_->cur_slot) continue;
+        shrink_stage(impl_->slots[i].stage);
+        shrink_ubo(impl_->slots[i].ubo, impl_->slots[i].ubo_set);
+        shrink_geom(impl_->slots[i].geom);
+    }
+    if (impl_->staging_buf != VK_NULL_HANDLE) {
+        impl_->vk.destroy_buffer(impl_->h.device, impl_->staging_buf, nullptr);
+        impl_->staging_buf = VK_NULL_HANDLE;
+        impl_->alloc.free(impl_->staging_mem);
+        impl_->staging_cap = 0U;
+    }
+    impl_->alloc.trim_empty_blocks();
+}
+
+bool validate_vulkan_pipeline_cache_header(std::span<const std::uint8_t> data,
+                                           std::uint32_t vendor_id,
+                                           std::uint32_t device_id,
+                                           std::span<const std::uint8_t, 16> uuid) noexcept {
+    // VkPipelineCacheHeaderVersionOne: u32 headerSize (>= 32), u32 headerVersion (1),
+    // u32 vendorID, u32 deviceID, u8 pipelineCacheUUID[16].
+    if (data.size() < 32U) return false;
+    std::uint32_t hdr[4]{};
+    std::memcpy(hdr, data.data(), sizeof(hdr));
+    const std::uint32_t header_size = hdr[0];
+    const std::uint32_t header_version = hdr[1];
+    const std::uint32_t cached_vendor = hdr[2];
+    const std::uint32_t cached_device = hdr[3];
+    if (header_size < 32U || header_size > data.size()) return false;
+    if (header_version != static_cast<std::uint32_t>(VK_PIPELINE_CACHE_HEADER_VERSION_ONE)) return false;
+    if (cached_vendor != vendor_id || cached_device != device_id) return false;
+    return std::memcmp(data.data() + 16U, uuid.data(), 16U) == 0;
+}
+
+void decode_d3d9_surface_level_rgba8(std::uint32_t d3d_fmt,
+                                     std::uint32_t width,
+                                     std::uint32_t height,
+                                     std::span<const std::uint8_t> src,
+                                     std::uint32_t row_pitch,
+                                     std::vector<std::uint8_t>& out) {
+    convert_d3d9_level_to_rgba8(d3d_fmt, width, height, src, row_pitch, out);
 }
 
 std::string VulkanD3d9Backend::active_presentation_path() const {

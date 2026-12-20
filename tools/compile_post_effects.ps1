@@ -33,6 +33,55 @@ public static class WseFx {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr BufPtrFn(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint BufSizeFn(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint ReleaseFn(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int IncludeOpenFn(IntPtr self, int includeType, [MarshalAs(UnmanagedType.LPStr)] string fileName,
+                               IntPtr parentData, out IntPtr data, out uint bytes);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int IncludeCloseFn(IntPtr self, IntPtr data);
+    // Minimal COM ID3DXInclude vtable (Open, Close) so DLC modules (e.g. Napoleonic Wars) can
+    // `#include "postFX_WSE2.fx"`, `"Fxaa3_11.h"`, and `"SMAA.hlsl"` from the game root folder.
+    sealed class FallbackInclude : IDisposable {
+        readonly string primaryDir, fallbackDir;
+        readonly IncludeOpenFn openDel;
+        readonly IncludeCloseFn closeDel;
+        readonly IntPtr vtablePtr, objPtr;
+        public IntPtr Ptr { get { return objPtr; } }
+        public FallbackInclude(string primary, string fallback) {
+            primaryDir = primary;
+            fallbackDir = fallback;
+            openDel = new IncludeOpenFn(Open);
+            closeDel = new IncludeCloseFn(Close);
+            vtablePtr = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(vtablePtr, 0, Marshal.GetFunctionPointerForDelegate(openDel));
+            Marshal.WriteIntPtr(vtablePtr, IntPtr.Size, Marshal.GetFunctionPointerForDelegate(closeDel));
+            objPtr = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(objPtr, 0, vtablePtr);
+        }
+        int Open(IntPtr self, int includeType, string fileName, IntPtr parentData, out IntPtr data, out uint bytes) {
+            data = IntPtr.Zero; bytes = 0;
+            string p = System.IO.Path.Combine(primaryDir, fileName);
+            if (!System.IO.File.Exists(p) && !string.IsNullOrEmpty(fallbackDir)) {
+                string fb = System.IO.Path.Combine(fallbackDir, fileName);
+                if (System.IO.File.Exists(fb)) p = fb;
+            }
+            if (!System.IO.File.Exists(p)) return unchecked((int)0x80004005);
+            byte[] raw = System.IO.File.ReadAllBytes(p);
+            data = Marshal.AllocHGlobal(raw.Length > 0 ? raw.Length : 1);
+            if (raw.Length > 0) Marshal.Copy(raw, 0, data, raw.Length);
+            bytes = (uint)raw.Length;
+            return 0;
+        }
+        int Close(IntPtr self, IntPtr data) {
+            if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
+            return 0;
+        }
+        public void Dispose() {
+            Marshal.FreeHGlobal(objPtr);
+            Marshal.FreeHGlobal(vtablePtr);
+            GC.KeepAlive(openDel);
+            GC.KeepAlive(closeDel);
+        }
+    }
     static T Method<T>(IntPtr obj, int slot) {
         IntPtr vt = Marshal.ReadIntPtr(obj);
         return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vt, slot * IntPtr.Size), typeof(T));
@@ -54,9 +103,10 @@ public static class WseFx {
         unchecked { foreach (byte b in bytes) { h ^= b; h *= 1099511628211UL; } }
         return h;
     }
-    // Compiles `src` (HLSL; #include resolves against the current directory) to fx_2_0 bytes,
+    // Compiles `src` (HLSL; #include resolves against primaryDir then fallbackDir) to fx_2_0 bytes,
     // or returns null with the compiler's messages in `log`.
-    public static byte[] Compile(byte[] src, string[] names, string[] values, uint flags, out string log) {
+    public static byte[] Compile(byte[] src, string[] names, string[] values, uint flags,
+                                 string primaryDir, string fallbackDir, out string log) {
         Macro[] m = new Macro[names.Length + 1];
         IntPtr[] keep = new IntPtr[names.Length * 2];
         for (int i = 0; i < names.Length; ++i) {
@@ -65,19 +115,21 @@ public static class WseFx {
             m[i].Name = keep[2 * i];
             m[i].Definition = keep[2 * i + 1];
         }
-        try {
-            IntPtr comp, err;
-            int hr = D3DXCreateEffectCompiler(src, (uint)src.Length, m, IntPtr.Zero, flags, out comp, out err);
-            log = System.Text.Encoding.ASCII.GetString(Take(err));
-            if (hr < 0) return null;
-            IntPtr fx, err2;
-            // ID3DXEffectCompiler::CompileEffect: slot 59 (IUnknown 3, ID3DXBaseEffect 54, SetLiteral, GetLiteral).
-            hr = Method<CompileEffectFn>(comp, 59)(comp, flags, out fx, out err2);
-            log += System.Text.Encoding.ASCII.GetString(Take(err2));
-            Method<ReleaseFn>(comp, 2)(comp);
-            return hr < 0 ? null : Take(fx);
-        } finally {
-            foreach (IntPtr p in keep) Marshal.FreeHGlobal(p);
+        using (var inc = new FallbackInclude(primaryDir, fallbackDir)) {
+            try {
+                IntPtr comp, err;
+                int hr = D3DXCreateEffectCompiler(src, (uint)src.Length, m, inc.Ptr, flags, out comp, out err);
+                log = System.Text.Encoding.ASCII.GetString(Take(err));
+                if (hr < 0) return null;
+                IntPtr fx, err2;
+                // ID3DXEffectCompiler::CompileEffect: slot 59 (IUnknown 3, ID3DXBaseEffect 54, SetLiteral, GetLiteral).
+                hr = Method<CompileEffectFn>(comp, 59)(comp, flags, out fx, out err2);
+                log += System.Text.Encoding.ASCII.GetString(Take(err2));
+                Method<ReleaseFn>(comp, 2)(comp);
+                return hr < 0 ? null : Take(fx);
+            } finally {
+                foreach (IntPtr p in keep) Marshal.FreeHGlobal(p);
+            }
         }
     }
 }
@@ -86,16 +138,21 @@ public static class WseFx {
 
 # FNV-1a over the source and every file it includes, in the order the phone reads them
 # (post_effect.h): the source, then each `#include "name"` found in it, depth first, each file
-# once, names resolved in the source's folder; a file that is not there is left out.
-function Add-Source([UInt64]$h, [string]$dir, [string]$name, [System.Collections.Generic.HashSet[string]]$seen) {
+# once, names resolved in the source's folder then the game root folder.
+function Add-Source([UInt64]$h, [string]$dir, [string]$rootDir, [string]$name, [System.Collections.Generic.HashSet[string]]$seen) {
     $path = Join-Path $dir $name
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $h }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($rootDir -ne "" -and $rootDir -ne $dir) {
+            $path = Join-Path $rootDir $name
+        }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $h }
+    }
     if (-not $seen.Add($name.ToLowerInvariant())) { return $h }
     $bytes = [System.IO.File]::ReadAllBytes($path)
     $h = [WseFx]::Fnv($h, $bytes)
     $text = [System.Text.Encoding]::ASCII.GetString($bytes)
     foreach ($m in [regex]::Matches($text, '#include\s*"([^"]+)"')) {
-        $h = Add-Source $h $dir $m.Groups[1].Value $seen
+        $h = Add-Source $h $dir $rootDir $m.Groups[1].Value $seen
     }
     return $h
 }
@@ -139,7 +196,7 @@ try {
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
         $srcDir = Split-Path -Parent $source
         $seen = New-Object 'System.Collections.Generic.HashSet[string]'
-        $base = Add-Source ([UInt64]14695981039346656037) $srcDir "PostFx.fx" $seen
+        $base = Add-Source ([UInt64]14695981039346656037) $srcDir $gameDir "PostFx.fx" $seen
         $wrapper = [System.Text.Encoding]::ASCII.GetBytes(
             "float4 wse_postfx_op;`nfloat4 wse_postfx_p1;`nfloat4 wse_postfx_p2;`nfloat4 wse_postfx_p3;`n#include `"PostFx.fx`"`n")
         [Environment]::CurrentDirectory = $srcDir  # where D3DX looks for #include files
@@ -156,7 +213,7 @@ try {
             $h = $base
             foreach ($l in $sorted) { $h = [WseFx]::Fnv($h, [System.Text.Encoding]::ASCII.GetBytes($l)) }
             $log = ""
-            $fx = [WseFx]::Compile($wrapper, ($names + $valueNames), ($vals + $valueDefs), $flags, [ref]$log)
+            $fx = [WseFx]::Compile($wrapper, ($names + $valueNames), ($vals + $valueDefs), $flags, $srcDir, $gameDir, [ref]$log)
             if ($fx -eq $null) {
                 if ($firstError -eq "") {
                     $firstError = "PS_3=$($s[0]) FXAA=$($s[1]) POSTPROCESS=$($s[2]) SMAA=$($s[3]): " +

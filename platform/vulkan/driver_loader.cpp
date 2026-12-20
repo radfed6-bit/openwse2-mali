@@ -955,6 +955,81 @@ std::string format_vulkan_version(std::uint32_t vk_version) {
     return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
 }
 
+MaliGpuInfo classify_mali_gpu(std::uint32_t vendor_id,
+                              std::string_view device_name,
+                              std::uint32_t driver_version,
+                              DriverMode mode) {
+    MaliGpuInfo info{};
+    std::string low;
+    low.reserve(device_name.size());
+    for (char c : device_name) {
+        low.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    const bool name_is_mali = low.find("mali") != std::string::npos ||
+                              low.find("immortalis") != std::string::npos ||
+                              low.find("panfrost") != std::string::npos ||
+                              low.find("panvk") != std::string::npos;
+    if (vendor_id != 0x13B5U && !name_is_mali) {
+        return info;
+    }
+
+    info.is_mali = true;
+    info.is_panvk = (mode == DriverMode::panvk) ||
+                    low.find("panvk") != std::string::npos ||
+                    low.find("mesa") != std::string::npos;
+
+    auto has_any = [&](std::initializer_list<const char*> needles) -> bool {
+        for (const char* n : needles) {
+            if (low.find(n) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    if (has_any({"g720", "g620", "g625", "g925", "immortalis-g720", "immortalis-g925"})) {
+        info.arch = MaliArchitecture::fifth_gen;
+        info.arch_name = "5th Gen";
+    } else if (has_any({"g57", "g68", "g77", "g78", "g310", "g510", "g610", "g710", "g615", "g715", "valhall"})) {
+        info.arch = MaliArchitecture::valhall;
+        info.arch_name = "Valhall";
+    } else if (has_any({"g31", "g51", "g52", "g71", "g72", "g76", "bifrost"})) {
+        info.arch = MaliArchitecture::bifrost;
+        info.arch_name = "Bifrost";
+    } else if (has_any({"t6", "t7", "t8", "midgard"})) {
+        info.arch = MaliArchitecture::midgard;
+        info.arch_name = "Midgard";
+    } else {
+        info.arch = MaliArchitecture::valhall;
+        info.arch_name = "Mali";
+    }
+
+    if (!info.is_panvk && driver_version != 0U) {
+        // ARM Mali proprietary Vulkan drivers encode DDK release `r<major>p<minor>` using the
+        // Vulkan version bitfields (`(v >> 22) & 0x3FF` = major, `(v >> 12) & 0x3FF` = minor).
+        const std::uint32_t maj = (driver_version >> 22U) & 0x3FFU;
+        const std::uint32_t min = (driver_version >> 12U) & 0x3FFU;
+        if (maj >= 10U && maj <= 120U) {
+            info.ddk_release = maj;
+            info.ddk_patch = min;
+            info.is_legacy_ddk = (maj <= 38U);
+        }
+    }
+
+    info.profile_note = info.arch_name;
+    if (info.is_panvk) {
+        info.profile_note += " (PanVK)";
+    } else if (info.ddk_release != 0U) {
+        info.profile_note += " (ARM DDK r" + std::to_string(info.ddk_release) + "p" +
+                             std::to_string(info.ddk_patch);
+        if (info.is_legacy_ddk) {
+            info.profile_note += ", safe-cache/sampler";
+        }
+        info.profile_note += ")";
+    } else {
+        info.profile_note += " (System Mali)";
+    }
+    return info;
+}
+
 struct VulkanDriverLoader::Impl {
     LibHandle hw_stub_lib{};
     LibHandle icd_lib{};
@@ -2099,6 +2174,28 @@ bool VulkanDriverLoader::probe_and_create_device(VulkanDriverProbeResult& out) {
     const char* name_end = std::find(name_begin,
                                      name_begin + VK_MAX_PHYSICAL_DEVICE_NAME_SIZE, '\0');
     out.device_name.assign(name_begin, name_end);
+    {
+        PFN_vkGetPhysicalDeviceMemoryProperties get_mem_props = nullptr;
+        impl_->resolve_inst("vkGetPhysicalDeviceMemoryProperties", get_mem_props);
+        if (get_mem_props != nullptr) {
+            VkPhysicalDeviceMemoryProperties mem_props{};
+            get_mem_props(impl_->physical_device, &mem_props);
+            std::uint64_t dev_local = 0ULL;
+            for (std::uint32_t hi = 0U; hi < mem_props.memoryHeapCount && hi < VK_MAX_MEMORY_HEAPS; ++hi) {
+                if ((mem_props.memoryHeaps[hi].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0U) {
+                    dev_local += static_cast<std::uint64_t>(mem_props.memoryHeaps[hi].size);
+                }
+            }
+            out.device_local_heap_bytes = dev_local;
+        }
+    }
+    {
+        const MaliGpuInfo mali = classify_mali_gpu(out.vendor_id, out.device_name, out.driver_version, out.mode);
+        out.is_mali = mali.is_mali;
+        out.mali_arch = mali.arch;
+        out.mali_legacy_ddk = mali.is_legacy_ddk;
+        out.mali_profile = mali.profile_note;
+    }
     impl_->probe = out;
     return true;
 }

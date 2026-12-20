@@ -461,12 +461,20 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
-    // "No limit" in the launcher: phones with 6 GB of memory or less get 2048 instead, so
-    // full-size textures do not push the game out of memory.
+    // "No limit" in the launcher:
+    //  - <= 4 GB phones (e.g. Samsung Galaxy A07 4G with 3.5 GiB / Helio G99 / Mali-G57 MC2):
+    //    cap to 1024 so large modules / Napoleonic Wars do not trigger Android's LMK.
+    //  - 5..6 GB phones: cap to 2048.
+    //  - >= 7 GB phones: uncapped (0).
     private fun defaultMaxTextureSize(): Int {
         val memory = android.app.ActivityManager.MemoryInfo()
         (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
-        return if (memory.totalMem in 1 until 7L * 1024 * 1024 * 1024) 2048 else 0
+        val total = memory.totalMem
+        return when {
+            total in 1 until 5L * 1024 * 1024 * 1024 -> 1024
+            total in 1 until 7L * 1024 * 1024 * 1024 -> 2048
+            else -> 0
+        }
     }
 
     private fun handleBackNavigation() {
@@ -1778,6 +1786,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val module = intent.getStringExtra(EXTRA_MODULE).orEmpty().ifEmpty { "Native" }
         val jobs = intent.getIntExtra(EXTRA_JOBS, 1).coerceAtLeast(1)
         val driverMode = intent.getStringExtra(EXTRA_DRIVER_MODE).orEmpty().ifEmpty { "system" }
+        val presentMode = intent.getStringExtra(EXTRA_PRESENT_MODE).orEmpty().ifEmpty { "fifo" }
         val customIcdPath = intent.getStringExtra(EXTRA_CUSTOM_ICD_PATH).orEmpty()
         val nativeLibDir = intent.getStringExtra(EXTRA_NATIVE_LIB_DIR).orEmpty()
         val shaderCacheDir = intent.getStringExtra(EXTRA_SHADER_CACHE_DIR).orEmpty()
@@ -1799,6 +1808,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         val crashReportPath = UserStorage.crashReportFile(filesDir).absolutePath
 
         pushLiveConfig()
+        R4Native.nativeSetPresentMode(presentMode)
         ModuleProfileStore.loadTouchLayoutJson(filesDir, module)?.let { layoutJson ->
             R4Native.nativeImportTouchLayoutJson(layoutJson)
         }
@@ -2215,5 +2225,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_STRICT_TSO = "wse.recomp.strict_tso"
         const val EXTRA_RECORD_PGO_PROFILE = "wse.recomp.record_pgo_profile"
         const val EXTRA_SHOW_FPS_OVERLAY = "wse.recomp.show_fps_overlay"
+        const val EXTRA_PRESENT_MODE = "wse.recomp.present_mode"
     }
 }

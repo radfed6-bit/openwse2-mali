@@ -390,8 +390,22 @@ private:
                     }
                     const std::string key = post_effect::key(read_file, file, defines);
                     std::vector<std::uint8_t> compiled;
-                    if (key.empty() || !read_compiled_effect || !read_compiled_effect(key + ".fxo", compiled) ||
-                        compiled.size() < 4U) {
+                    bool have_compiled = !key.empty() && read_compiled_effect &&
+                                         read_compiled_effect(key + ".fxo", compiled) && compiled.size() >= 4U;
+                    // If a DLC module (e.g. Modules/Napoleonic Wars/postFX.fx) has no module-specific
+                    // compiled effect in `fxcache`, fall back to the root Warband PostFx.fx key.
+                    if (!have_compiled && read_compiled_effect) {
+                        const std::size_t slash = file.find_last_of("\\/");
+                        if (slash != std::string::npos) {
+                            const std::string root_file = file.substr(slash + 1U);
+                            const std::string root_key = post_effect::key(read_file, root_file, defines);
+                            if (!root_key.empty() && root_key != key &&
+                                read_compiled_effect(root_key + ".fxo", compiled) && compiled.size() >= 4U) {
+                                have_compiled = true;
+                            }
+                        }
+                    }
+                    if (!have_compiled) {
                         return win64_return(s, kD3dxErrInvalidData);
                     }
                     bytes = std::move(compiled);

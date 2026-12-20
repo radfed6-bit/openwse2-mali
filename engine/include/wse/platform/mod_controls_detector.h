@@ -39,6 +39,8 @@ struct DetectedModControls {
     std::string module_name;
     bool crouch_supported = false;
     bool advanced_formations = false;
+    bool is_napoleonic_wars = false;
+    bool firearms_supported = false;
     std::vector<DetectedModButton> buttons;
 
     [[nodiscard]] std::string summary_text() const {
@@ -65,6 +67,7 @@ inline constexpr std::uint8_t kDikQ = 0x10U;
 inline constexpr std::uint8_t kDikT = 0x14U;
 inline constexpr std::uint8_t kDikU = 0x16U;
 inline constexpr std::uint8_t kDikO = 0x18U;
+inline constexpr std::uint8_t kDikP = 0x19U;
 inline constexpr std::uint8_t kDikH = 0x23U;
 inline constexpr std::uint8_t kDikJ = 0x24U;
 inline constexpr std::uint8_t kDikK = 0x25U;
@@ -77,7 +80,11 @@ inline constexpr std::uint8_t kDikB = 0x30U;
 inline constexpr std::uint8_t kDikN = 0x31U;
 inline constexpr std::uint8_t kDikM = 0x32U;
 inline constexpr std::uint8_t kDikF4 = 0x3EU;
+inline constexpr std::uint8_t kDikUp = 0xC8U;
+inline constexpr std::uint8_t kDikLeft = 0xCBU;
+inline constexpr std::uint8_t kDikRight = 0xCDU;
 inline constexpr std::uint8_t kDikEnd = 0xCFU;
+inline constexpr std::uint8_t kDikDown = 0xD0U;
 
 inline std::string to_lower_ascii(std::string_view s) {
     std::string out;
@@ -429,6 +436,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         if (mod_detect_detail::parse_ini_bool(ini_low, "use_advanced_formation", flag) && flag) {
             out.advanced_formations = true;
         }
+        if ((mod_detect_detail::parse_ini_bool(ini_low, "use_crossbow_as_firearm", flag) && flag) ||
+            (mod_detect_detail::parse_ini_bool(ini_low, "use_phased_reload", flag) && flag)) {
+            out.firearms_supported = true;
+        }
     }
 
     const mod_detect_detail::ControlsDatBindings bindings =
@@ -500,6 +511,133 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
     const auto key_active = [&](std::uint8_t dik, bool = true) noexcept {
         return dik != 0U && (mt_keys[dik] || custom_keys[dik]);
     };
+
+    // 0. Napoleonic Wars DLC (multiplayer line battles, artillery cannons, musicians, naval helms)
+    // Checked before generic formation/key rules so NW gets accurate artillery aiming arrows,
+    // volley/commander orders (F4), voice/cheer commands (C), music menu (P), and officer chat (O).
+    const bool is_nw = mod_detect_detail::contains_any(
+        corpus, {"napoleonic wars", "prsnt_multiplayer_cannon_crosshair", "prsnt_multiplayer_artillery_icons",
+                 "prsnt_multiplayer_music", "str_fire_cannon", "str_aim_cannon"});
+    if (is_nw) {
+        out.is_napoleonic_wars = true;
+        out.firearms_supported = true;
+        if (key_active(mod_detect_detail::kDikF4)) {
+            add_unique(DetectedModButton{
+                "nw_volley_orders",
+                "Volley",
+                TouchIconId::volley_arrows,
+                mod_detect_detail::kDikF4,
+                false,
+                false,
+                false,
+                "Napoleonic Wars commander & volley fire orders (F4)",
+            });
+        }
+        // Voice commands / battle cheer (gk_cheer = C by default in NW).
+        add_unique(DetectedModButton{
+            "nw_voice_cheer",
+            "Cheer",
+            TouchIconId::war_horn,
+            mod_detect_detail::kDikC,
+            false,
+            false,
+            false,
+            "Napoleonic Wars voice commands & cheer menu (C)",
+        });
+        // Musician tune picker (prsnt_multiplayer_music, P by default in NW).
+        if (mod_detect_detail::contains_any(corpus, {"prsnt_multiplayer_music", "str_music_calls"})) {
+            add_unique(DetectedModButton{
+                "nw_music",
+                "Music",
+                TouchIconId::bell,
+                mod_detect_detail::kDikP,
+                false,
+                false,
+                false,
+                "Napoleonic Wars musician tunes & command calls (P)",
+            });
+        }
+        if (key_active(mod_detect_detail::kDikO)) {
+            add_unique(DetectedModButton{
+                "nw_officer_chat",
+                "Officer",
+                TouchIconId::chat_bubble,
+                mod_detect_detail::kDikO,
+                false,
+                false,
+                false,
+                "Napoleonic Wars officer / custom chat (O)",
+            });
+        }
+        if (key_active(mod_detect_detail::kDikV)) {
+            add_unique(DetectedModButton{
+                "nw_action_v",
+                "Salute",
+                TouchIconId::target_flag,
+                mod_detect_detail::kDikV,
+                false,
+                false,
+                false,
+                "Napoleonic Wars action / surrender key (V)",
+            });
+        }
+        if (key_active(mod_detect_detail::kDikB)) {
+            add_unique(DetectedModButton{
+                "nw_action_b",
+                "Action B",
+                TouchIconId::scroll,
+                mod_detect_detail::kDikB,
+                false,
+                false,
+                false,
+                "Napoleonic Wars secondary action key (B)",
+            });
+        }
+        // Artillery cannon aiming (elevation/traverse) & ship helm steering use Arrow keys in NW.
+        if (mission_only_keys[mod_detect_detail::kDikUp] && mission_only_keys[mod_detect_detail::kDikDown] &&
+            mission_only_keys[mod_detect_detail::kDikLeft] && mission_only_keys[mod_detect_detail::kDikRight]) {
+            add_unique(DetectedModButton{
+                "nw_aim_up",
+                "Aim Up",
+                TouchIconId::arrow_up,
+                mod_detect_detail::kDikUp,
+                false,
+                false,
+                false,
+                "Napoleonic Wars cannon elevation / sail up (Up)",
+            });
+            add_unique(DetectedModButton{
+                "nw_aim_down",
+                "Aim Down",
+                TouchIconId::arrow_down,
+                mod_detect_detail::kDikDown,
+                false,
+                false,
+                false,
+                "Napoleonic Wars cannon depression / sail down (Down)",
+            });
+            add_unique(DetectedModButton{
+                "nw_aim_left",
+                "Aim Left",
+                TouchIconId::arrow_left,
+                mod_detect_detail::kDikLeft,
+                false,
+                false,
+                false,
+                "Napoleonic Wars cannon traverse / helm left (Left)",
+            });
+            add_unique(DetectedModButton{
+                "nw_aim_right",
+                "Aim Right",
+                TouchIconId::arrow_right,
+                mod_detect_detail::kDikRight,
+                false,
+                false,
+                false,
+                "Napoleonic Wars cannon traverse / helm right (Right)",
+            });
+        }
+    }
 
     // 1. Arcane Magic / Spells (Phantasy Calradia, Warsword Conquest, etc.)
     if (mod_detect_detail::contains_any(corpus, {"spell_list", "cast_spell", "spell_book", "magic_power",
