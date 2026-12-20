@@ -11137,6 +11137,7 @@ int run_recomp_suite(const char* fixture_path) {
 
             using namespace wse::recomp::shim;
             RecompInputHub hub;
+            hub.on_show_cursor(false);
             hub.set_inferred_scene(TouchScene::battle);
             BattleContextFlags ctx{};
             ctx.known_mask = BattleContextFlags::kMultiplayer;

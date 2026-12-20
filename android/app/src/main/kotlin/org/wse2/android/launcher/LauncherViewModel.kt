@@ -1467,10 +1467,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val ok = WarbandKeysStore.save(filesDir, cleaned)
             mainHandler.post {
                 if (isCleared.get()) return@post
-                emitToast(
-                    AppLanguage.getString(
-                        app,
-                        if (ok) R.string.settings_mp_keys_saved else R.string.vm_toast_game_settings_save_failed
+                _events.trySend(
+                    LauncherEvent.ShowToast(
+                        AppLanguage.getString(
+                            app,
+                            if (ok) R.string.settings_mp_keys_saved else R.string.vm_toast_game_settings_save_failed
+                        )
                     )
                 )
             }
