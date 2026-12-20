@@ -48,6 +48,9 @@ struct StartupOptions {
     int cold_opt = 2;
     int pgo_hot_opt = 3;             // LLVM optimization level for PGO-promoted top-5% hot batches
     std::size_t batch_kib = 64;      // KiB of .text per translated batch
+    // Optional per-batch RSS ceiling (bytes). 0 keeps `kPerThreadBatchRssBudgetBytes` (~1.5 GiB);
+    // <= 4 GB phones set a tighter ceiling (e.g. 512 MiB) so no single LLVM batch triggers OOM.
+    std::uint64_t max_batch_rss_bytes = 0;
     bool retranslate = false;        // ignore every cached batch
     bool reuse = false;              // keep cached batches whatever their key (never their functions)
     bool quiet = false;              // no per-import / per-method first-call lines

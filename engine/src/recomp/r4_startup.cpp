@@ -572,6 +572,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         info.resumable.size());
     // Batches are address windows of `batch` KiB of .text (named by window), except when a PGO
     // profile promotes the top ~5% hottest functions into dedicated `<tag>_hot_<k>` batches at -O3.
+    const std::uint64_t rss_budget =
+        o.max_batch_rss_bytes != 0 ? o.max_batch_rss_bytes : kPerThreadBatchRssBudgetBytes;
+    const bool low_ram_batches =
+        o.max_batch_rss_bytes != 0 && o.max_batch_rss_bytes < kPerThreadBatchRssBudgetBytes;
     const std::uint64_t window = static_cast<std::uint64_t>(batch) * 1024;
     std::vector<std::string> batch_name;
     std::vector<std::vector<std::uint64_t>> batch_vas;
@@ -581,11 +585,18 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         std::vector<std::uint64_t> hot_list;
         std::vector<std::uint64_t> solo_hot_list;
         std::vector<std::uint64_t> solo_cold_list;
+        std::vector<std::uint64_t> solo_light_list;
         for (const std::uint64_t va : all) {
-            const bool is_pgo_hot = pgo_hot_vas.count(va) != 0 && light.count(va) == 0;
+            const bool is_light = light.count(va) != 0;
+            const bool is_pgo_hot = pgo_hot_vas.count(va) != 0 && !is_light;
             const bool giant_resumable = info.resumable.count(va) != 0 && cost_of[va] > 1000U;
             const bool is_hooked = hooked_vas.count(va) != 0;
-            if (is_pgo_hot && (giant_resumable || is_hooked)) {
+            if (is_light) {
+                // Isolate giant unoptimized startup functions (`rglConfig::load` / `::save`) into
+                // solo `-O0` batches so LLVM uses `CodeGenOptLevel::None` (GlobalISel on AArch64)
+                // without dragging neighboring `-O2` functions into a ~1.8 GiB module.
+                solo_light_list.push_back(va);
+            } else if (is_pgo_hot && (giant_resumable || is_hooked)) {
                 // Promote PGO-hot giant resumable functions (e.g. `mbStatement::execute`) and
                 // PGO-hot hooked functions to their own solo `-O3` batch so they get full -O3
                 // codegen + hot leaf inlining without bloating multi-function hot batches or
@@ -663,9 +674,39 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             batch_opt.push_back(pgo_hot_opt);
         }
         for (auto& [w, vec] : win_map) {
-            batch_name.push_back(m.tag + "_w" + std::to_string(w));
-            batch_vas.push_back(std::move(vec));
-            batch_opt.push_back(pgo_hot_vas.empty() ? o.opt : cold_opt);
+            const int win_opt = pgo_hot_vas.empty() ? o.opt : cold_opt;
+            if (!low_ram_batches) {
+                batch_name.push_back(m.tag + "_w" + std::to_string(w));
+                batch_vas.push_back(std::move(vec));
+                batch_opt.push_back(win_opt);
+            } else {
+                // On <= 4 GB phones, split dense address windows so each multi-function batch
+                // stays under ~500 calls (~250 MiB at -O1) and never triggers Android LMK.
+                constexpr std::size_t kLowRamWindowMaxCalls = 500U;
+                std::vector<std::uint64_t> sub;
+                std::size_t sub_calls = 0U;
+                std::size_t sub_idx = 0U;
+                for (const std::uint64_t va : vec) {
+                    const std::size_t c = cost_of[va];
+                    if (!sub.empty() && sub_calls + c > kLowRamWindowMaxCalls) {
+                        batch_name.push_back(m.tag + "_w" + std::to_string(w) +
+                                             (sub_idx == 0U ? std::string{} : ("_s" + std::to_string(sub_idx))));
+                        batch_vas.push_back(std::move(sub));
+                        batch_opt.push_back(win_opt);
+                        sub.clear();
+                        sub_calls = 0U;
+                        ++sub_idx;
+                    }
+                    sub.push_back(va);
+                    sub_calls += c;
+                }
+                if (!sub.empty()) {
+                    batch_name.push_back(m.tag + "_w" + std::to_string(w) +
+                                         (sub_idx == 0U ? std::string{} : ("_s" + std::to_string(sub_idx))));
+                    batch_vas.push_back(std::move(sub));
+                    batch_opt.push_back(win_opt);
+                }
+            }
         }
         std::uint64_t next_solo_win =
             std::max<std::uint64_t>(10000ULL, win_map.empty() ? 0ULL : win_map.rbegin()->first + 1ULL);
@@ -673,6 +714,11 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             batch_name.push_back(m.tag + "_w" + std::to_string(next_solo_win++));
             batch_vas.push_back({va});
             batch_opt.push_back(pgo_hot_vas.empty() ? o.opt : cold_opt);
+        }
+        for (const std::uint64_t va : solo_light_list) {
+            batch_name.push_back(m.tag + "_w" + std::to_string(next_solo_win++));
+            batch_vas.push_back({va});
+            batch_opt.push_back(0);
         }
     }
     std::vector<std::size_t> todo;
@@ -686,7 +732,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             weight[b] += cost_of[va];
             if (pgo_hot_vas.empty() && !has_hot && hot_vas.count(va) != 0) has_hot = true;
         }
-        if (pgo_hot_vas.empty() && !has_hot && cold_opt != o.opt) {
+        if (pgo_hot_vas.empty() && !has_hot && cold_opt != o.opt && batch_opt[b] != 0) {
             batch_opt[b] = cold_opt;
             ++cold_batches;
         } else if (!pgo_hot_vas.empty() && batch_opt[b] == cold_opt) {
@@ -737,11 +783,11 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             cand.insn_count = (iit == insn_count_of.end() || iit->second == 0) ? 1U : iit->second;
             bin.leaf_candidates.push_back(cand);
         }
-        const BatchBudgetPlan plan = plan_batch_budget(bin);
+        const BatchBudgetPlan plan = plan_batch_budget(bin, rss_budget);
         if (plan.opt_downgraded || (plan.leaves_capped && is_pgo_hot_batch)) {
             out("%s: batch %s bounded for %.0f MiB RSS budget: -O%d->-O%d, %zu/%zu leaves (%zu expanded insns, est %.0f MiB)\n",
                 m.tag.c_str(), batch_name[b].c_str(),
-                static_cast<double>(kPerThreadBatchRssBudgetBytes) / (1024.0 * 1024.0), bin.requested_opt,
+                static_cast<double>(rss_budget) / (1024.0 * 1024.0), bin.requested_opt,
                 plan.opt_level, plan.selected_leaves.size(), bin.leaf_candidates.size(), plan.expanded_insns,
                 static_cast<double>(plan.estimated_rss_bytes) / (1024.0 * 1024.0));
         }
@@ -901,6 +947,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         info.chkstk_vas = chkstk;
         out("%s: %zu of %zu functions keep the nonvolatile register contract (%.1f s)\n", m.tag.c_str(),
             info.abi_keepers.size(), all.size(), ms_since(ta) / 1000.0);
+        facts.clear();
+        release_free_memory();
     }
     std::atomic<std::size_t> next{0};
     std::atomic<std::size_t> done{0};
@@ -1501,6 +1549,9 @@ int run_startup(StartupOptions& o) {
     out("exe at 0x%llx (%u bytes), lua5164 at 0x%llx, PDB matches (%zu publics)\n",
         static_cast<unsigned long long>(exe.img.image_base), exe.img.size_of_image,
         static_cast<unsigned long long>(lua.img.image_base), publics.size());
+    // Release the raw PDB buffer (~31 MiB) before LLVM translation begins; only `publics` is needed.
+    std::vector<std::uint8_t>().swap(o.pdb);
+    release_free_memory();
     // The WSE2 build (game_build.h): the host versions of game functions and the endBatch
     // replacement read build-specific addresses, so an unknown build runs them all translated.
     const game_build::Build* build = game_build::find_in_image(o.exe.data(), o.exe.size());

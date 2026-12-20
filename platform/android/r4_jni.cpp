@@ -1432,6 +1432,22 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     o.module = module_name.empty() ? std::string("Native") : module_name;
     o.jobs = static_cast<unsigned>(jobs < 1 ? 1 : jobs);
     o.opt = 2;
+    {
+        const long pages = ::sysconf(_SC_PHYS_PAGES);
+        const long page_sz = ::sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && page_sz > 0) {
+            const std::uint64_t total_ram =
+                static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_sz);
+            if (total_ram <= 4800ULL * 1024ULL * 1024ULL) {
+                o.opt = 1;
+                o.cold_opt = 1;
+                o.batch_kib = 32U;
+                o.max_batch_rss_bytes = 512ULL * 1024ULL * 1024ULL;
+                report("low-ram translator: total RAM " + std::to_string(total_ram / (1024ULL * 1024ULL)) +
+                       " MiB <= 4800 MiB -> -O1, 32 KiB windows, 512 MiB per-batch RSS cap\n");
+            }
+        }
+    }
     o.quiet = false;
     o.frame_limit = frames <= 0 ? 0 : static_cast<std::uint64_t>(frames);
     o.log = report;
@@ -1447,7 +1463,7 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         }
     };
     report(wse::recomp::cpu::describe(wse::recomp::cpu::topology()) + "\n");
-    report(std::to_string(o.jobs) + " translation threads, -O2, module " + o.module +
+    report(std::to_string(o.jobs) + " translation threads, -O" + std::to_string(o.opt) + ", module " + o.module +
            (o.frame_limit == 0 ? std::string(", live run (no frame limit)\n")
                                : (", stop after " + std::to_string(o.frame_limit) + " frames\n")));
     // The shared phone target (the one a PC prepares batches for) whenever this CPU has LSE and

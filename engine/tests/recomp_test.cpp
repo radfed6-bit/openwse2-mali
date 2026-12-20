@@ -10646,6 +10646,17 @@ int run_recomp_suite(const char* fixture_path) {
             }
             expect(all_under_budget,
                    "batch_budget: every planned batch satisfies the 1.5 GiB per-thread RSS budget");
+            // 6. Low-RAM 4 GB phone budget (512 MiB): giant 4,154-call batch (mbStatement::execute)
+            //    steps down cleanly from -O1 -> -O0 so it stays <= 512 MiB without OOMing.
+            BatchBudgetInput low_ram_stmt;
+            low_ram_stmt.optimized_calls = 4154;
+            low_ram_stmt.max_fn_calls = 4154;
+            low_ram_stmt.has_giant_resumable = true;
+            low_ram_stmt.requested_opt = 1;
+            const std::uint64_t kLowRamCap = 512ULL * 1024ULL * 1024ULL;
+            const BatchBudgetPlan p_low = plan_batch_budget(low_ram_stmt, kLowRamCap);
+            expect(p_low.opt_level == 0 && p_low.opt_downgraded && p_low.estimated_rss_bytes <= kLowRamCap,
+                   "batch_budget: 4 GB phone 512 MiB cap steps giant 4,154-call batch down to -O0");
         }
     }
     {

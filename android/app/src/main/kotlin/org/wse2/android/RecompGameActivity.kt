@@ -86,6 +86,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var customIconsView: CustomButtonIconsView? = null
     private lateinit var hudPill: TextView
     private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingProgressBar: ProgressBar
     private lateinit var loadingStatusText: TextView
     private lateinit var editLayoutBar: LinearLayout
     private var quickOptionsOverlay: QuickOptionsOverlay? = null
@@ -387,9 +388,19 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 gravity = Gravity.CENTER
                 setPadding(0, dp(4), 0, dp(16))
             })
-            addView(ProgressBar(this@RecompGameActivity).apply {
-                isIndeterminate = true
-            })
+            // Determinate horizontal bar instead of an indeterminate spinner: avoids running HWUI
+            // RenderThread + Mali GPU at 60-90 Hz (~70% CPU/GPU) throughout LLVM translation.
+            loadingProgressBar = ProgressBar(this@RecompGameActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = false
+                max = 1000
+                progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(0xFFC8A45D.toInt())
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF2D2E34.toInt())
+            }
+            addView(
+                loadingProgressBar,
+                LinearLayout.LayoutParams(dp(220), dp(6))
+            )
             addView(loadingStatusText, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2092,6 +2103,18 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 refreshHudPillText()
                 if (!firstFrameShown.get()) {
                     loadingStatusText.text = text
+                    if (::loadingProgressBar.isInitialized) {
+                        val match = PREP_PROGRESS_RE.find(text)
+                        if (match != null) {
+                            val done = match.groupValues[1].toIntOrNull() ?: 0
+                            val total = match.groupValues[2].toIntOrNull() ?: 0
+                            if (total > 0) {
+                                loadingProgressBar.progress = ((done * 1000L) / total).toInt().coerceIn(0, 1000)
+                            }
+                        } else if (text.startsWith("Loading Warband")) {
+                            loadingProgressBar.progress = 1000
+                        }
+                    }
                 }
             }
         }
@@ -2226,5 +2249,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_RECORD_PGO_PROFILE = "wse.recomp.record_pgo_profile"
         const val EXTRA_SHOW_FPS_OVERLAY = "wse.recomp.show_fps_overlay"
         const val EXTRA_PRESENT_MODE = "wse.recomp.present_mode"
+        private val PREP_PROGRESS_RE = Regex("""(\d+)\s+of\s+(\d+)""")
     }
 }
