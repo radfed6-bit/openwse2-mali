@@ -1,0 +1,151 @@
+package org.wse2.android
+
+import android.app.Activity
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34])
+class InGameKeyboardOverlayTest {
+
+    @Test
+    fun showAndDismiss_constructsGameImeEditTextWithoutCrash() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+
+        var dismissed = false
+        val overlay = InGameKeyboardOverlay(
+            activity = activity,
+            parent = root,
+            onText = {},
+            onKeyPulse = { _, _, _, _ -> },
+            onDismissed = { dismissed = true }
+        )
+
+        // Regression test: TextView.<init> invokes onSelectionChanged() before subclass constructor
+        // properties are initialized. Previously this threw a NullPointerException as soon as
+        // chat (T/Y/O) or any text field opened the keyboard overlay.
+        overlay.show()
+        assertTrue(overlay.isShowing)
+        assertNotNull(overlay.inputViewForTest)
+        assertEquals(1, root.childCount)
+
+        overlay.dismiss()
+        assertFalse(overlay.isShowing)
+        assertTrue(dismissed)
+        assertEquals(0, root.childCount)
+    }
+
+    @Test
+    fun liveMode_typingAndAllBackspacePaths_emitExactSingleDeletes() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+
+        val emitted = mutableListOf<String>()
+        val overlay = InGameKeyboardOverlay(
+            activity = activity,
+            parent = root,
+            onText = { emitted.add(it) },
+            onKeyPulse = { _, _, _, _ -> },
+            onDismissed = {}
+        )
+        overlay.show()
+
+        val input = overlay.inputViewForTest!!
+        val ic = input.onCreateInputConnection(EditorInfo())
+        assertNotNull(ic)
+        ic!!
+
+        ic.commitText("hi", 1)
+        assertEquals("hi", emitted.joinToString(""))
+        emitted.clear()
+
+        // Delete buffered characters one by one.
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        // Buffer now only has the invisible sentinel: repeated Backspace must still emit one \b
+        // per tap/repeat (for deleting pre-existing text inside Warband text boxes).
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        ic.deleteSurroundingTextInCodePoints(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        input.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+        assertEquals(listOf("\b"), emitted)
+        emitted.clear()
+
+        // If an IME replaces the entire buffer (stripping the sentinel) and then deletes the single
+        // remaining char, it must still emit exactly one Backspace (never two).
+        input.setText("z")
+        input.setSelection(1)
+        assertEquals(listOf("z"), emitted)
+        emitted.clear()
+
+        ic.deleteSurroundingText(1, 0)
+        assertEquals(listOf("\b"), emitted)
+        assertEquals("\u200B", input.text?.toString())
+
+        overlay.dismiss()
+    }
+
+    @Test
+    fun liveMode_enterEmitsNewlineAndResetsBuffer() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+
+        val emitted = mutableListOf<String>()
+        val overlay = InGameKeyboardOverlay(
+            activity = activity,
+            parent = root,
+            onText = { emitted.add(it) },
+            onKeyPulse = { _, _, _, _ -> },
+            onDismissed = {}
+        )
+        overlay.show()
+
+        val input = overlay.inputViewForTest!!
+        val ic = input.onCreateInputConnection(EditorInfo())!!
+
+        ic.commitText("gg", 1)
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        assertEquals(listOf("gg", "\n"), emitted)
+        assertEquals("\u200B", input.text?.toString())
+
+        emitted.clear()
+        input.onEditorAction(EditorInfo.IME_ACTION_SEND)
+        assertEquals(listOf("\n"), emitted)
+
+        overlay.dismiss()
+    }
+}

@@ -583,7 +583,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             if (surfaceView.width > 0 && surfaceView.height > 0) {
                 R4Native.nativeSetSurfaceSize(surfaceView.width, surfaceView.height)
             }
-            if (!surfaceView.hasFocus()) {
+            if (keyboardOverlay?.isShowing != true && !surfaceView.hasFocus()) {
                 surfaceView.requestFocus()
             }
         }
@@ -900,7 +900,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (wantCapture && !surfaceView.hasPointerCapture()) {
             capturedPointerTracker.reset()
             syncMouseButtonState(0)
-            if (!surfaceView.hasFocus()) {
+            if (keyboardOverlay?.isShowing != true && !surfaceView.hasFocus()) {
                 surfaceView.requestFocus()
             }
             surfaceView.requestPointerCapture()

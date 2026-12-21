@@ -909,18 +909,19 @@ internal class QuickOptionsOverlay(
  * hold-to-repeat Backspace even when deleting pre-existing text inside Warband's text boxes,
  * without double-deleting or breaking Cyrillic/English IME composition.
  */
-private class GameImeEditText(
-    context: Context,
-    private val isLiveMode: () -> Boolean,
-    private val sentinelChar: Char,
-    private val getBackspaceCount: () -> Int,
-    private val onUnbufferedBackspace: (count: Int) -> Unit,
-    private val onCommitEnter: () -> Unit
-) : EditText(context) {
+internal class GameImeEditText(context: Context) : EditText(context) {
+    // Configured after super(context) returns because TextView.<init> calls onSelectionChanged()
+    // before subclass constructor properties are initialized.
+    var isLiveMode: (() -> Boolean)? = null
+    var sentinelChar: Char = '\u200B'
+    var getBackspaceCount: (() -> Int)? = null
+    var onUnbufferedBackspace: ((count: Int) -> Unit)? = null
+    var onCommitEnter: (() -> Unit)? = null
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (!isLiveMode()) return
+        val liveCheck = isLiveMode ?: return
+        if (!liveCheck()) return
         val ed = text ?: return
         if (ed.isNotEmpty() && ed[0] == sentinelChar && selStart == 0 && selEnd == 0) {
             setSelection(1)
@@ -931,44 +932,44 @@ private class GameImeEditText(
         val base = super.onCreateInputConnection(outAttrs) ?: return null
         return object : InputConnectionWrapper(base, true) {
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (!isLiveMode() || beforeLength <= 0) {
+                if (isLiveMode?.invoke() != true || beforeLength <= 0) {
                     return super.deleteSurroundingText(beforeLength, afterLength)
                 }
-                val beforeDeletes = getBackspaceCount()
+                val beforeDeletes = getBackspaceCount?.invoke() ?: 0
                 val handled = super.deleteSurroundingText(beforeLength, afterLength)
-                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                val emitted = ((getBackspaceCount?.invoke() ?: beforeDeletes) - beforeDeletes).coerceAtLeast(0)
                 val remaining = (beforeLength - emitted).coerceAtLeast(0)
                 if (remaining > 0) {
-                    onUnbufferedBackspace(remaining)
+                    onUnbufferedBackspace?.invoke(remaining)
                     return true
                 }
                 return handled
             }
 
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-                if (!isLiveMode() || beforeLength <= 0) {
+                if (isLiveMode?.invoke() != true || beforeLength <= 0) {
                     return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
                 }
-                val beforeDeletes = getBackspaceCount()
+                val beforeDeletes = getBackspaceCount?.invoke() ?: 0
                 val handled = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
-                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                val emitted = ((getBackspaceCount?.invoke() ?: beforeDeletes) - beforeDeletes).coerceAtLeast(0)
                 val remaining = (beforeLength - emitted).coerceAtLeast(0)
                 if (remaining > 0) {
-                    onUnbufferedBackspace(remaining)
+                    onUnbufferedBackspace?.invoke(remaining)
                     return true
                 }
                 return handled
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
-                if (isLiveMode()) {
+                if (isLiveMode?.invoke() == true) {
                     if (event.keyCode == KeyEvent.KEYCODE_DEL) {
                         if (event.action == KeyEvent.ACTION_DOWN) {
-                            val beforeDeletes = getBackspaceCount()
+                            val beforeDeletes = getBackspaceCount?.invoke() ?: 0
                             val handled = super.sendKeyEvent(event)
-                            val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                            val emitted = ((getBackspaceCount?.invoke() ?: beforeDeletes) - beforeDeletes).coerceAtLeast(0)
                             if (emitted == 0) {
-                                onUnbufferedBackspace(1)
+                                onUnbufferedBackspace?.invoke(1)
                             }
                             return handled || true
                         }
@@ -978,7 +979,7 @@ private class GameImeEditText(
                     } else if (event.action == KeyEvent.ACTION_DOWN &&
                         (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
                     ) {
-                        onCommitEnter()
+                        onCommitEnter?.invoke()
                         return true
                     }
                 }
@@ -988,18 +989,18 @@ private class GameImeEditText(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (isLiveMode() && event.action == KeyEvent.ACTION_DOWN) {
+        if (isLiveMode?.invoke() == true && event.action == KeyEvent.ACTION_DOWN) {
             if (event.keyCode == KeyEvent.KEYCODE_DEL) {
-                val beforeDeletes = getBackspaceCount()
+                val beforeDeletes = getBackspaceCount?.invoke() ?: 0
                 val handled = super.dispatchKeyEvent(event)
-                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                val emitted = ((getBackspaceCount?.invoke() ?: beforeDeletes) - beforeDeletes).coerceAtLeast(0)
                 if (emitted == 0) {
-                    onUnbufferedBackspace(1)
+                    onUnbufferedBackspace?.invoke(1)
                 }
                 return handled || true
             }
             if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                onCommitEnter()
+                onCommitEnter?.invoke()
                 return true
             }
         }
@@ -1027,17 +1028,19 @@ internal class InGameKeyboardOverlay(
     private val s = InGameStyle(activity)
     private val handler = Handler(Looper.getMainLooper())
     private var rootView: FrameLayout? = null
-    private var editText: EditText? = null
+    private var editText: GameImeEditText? = null
     private var globalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private var liveMode = true
     private var pcKeysExpanded = false
     private var stickyCtrl = false
     private var stickyAlt = false
     private var ignoreWatcher = false
+    private var hadSentinelBeforeEdit = true
     private var lastLiveVisible = ""
     private var watcherDeleteCounter = 0
 
     val isShowing: Boolean get() = rootView != null
+    internal val inputViewForTest: GameImeEditText? get() = editText
 
     fun show() {
         if (rootView != null) return
@@ -1222,17 +1225,15 @@ internal class InGameKeyboardOverlay(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        input = GameImeEditText(
-            context = activity,
-            isLiveMode = { liveMode },
-            sentinelChar = SENTINEL_CHAR,
-            getBackspaceCount = { watcherDeleteCounter },
+        input = GameImeEditText(activity).apply {
+            isLiveMode = { liveMode }
+            sentinelChar = SENTINEL_CHAR
+            getBackspaceCount = { watcherDeleteCounter }
             onUnbufferedBackspace = { count ->
                 watcherDeleteCounter += count
                 repeat(count) { onText("\b") }
-            },
+            }
             onCommitEnter = { commitEnter() }
-        ).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
@@ -1272,7 +1273,11 @@ internal class InGameKeyboardOverlay(
         }
 
         input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(cs: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun beforeTextChanged(cs: CharSequence?, start: Int, count: Int, after: Int) {
+                if (!ignoreWatcher) {
+                    hadSentinelBeforeEdit = cs != null && cs.isNotEmpty() && cs[0] == SENTINEL_CHAR
+                }
+            }
             override fun onTextChanged(cs: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(ed: Editable?) {
                 if (ignoreWatcher) return
@@ -1282,8 +1287,12 @@ internal class InGameKeyboardOverlay(
                 }
                 val raw = ed?.toString().orEmpty()
                 if (raw.isEmpty()) {
-                    // The invisible sentinel itself was deleted via system keyboard Backspace.
-                    val deleted = lastLiveVisible.length + 1
+                    // The invisible sentinel itself was deleted via system keyboard Backspace (or whole buffer cleared).
+                    val deleted = if (hadSentinelBeforeEdit) {
+                        lastLiveVisible.length + 1
+                    } else {
+                        lastLiveVisible.length.coerceAtLeast(1)
+                    }
                     watcherDeleteCounter += deleted
                     repeat(deleted) { onText("\b") }
                     resetLiveBuffer()
