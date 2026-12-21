@@ -1463,7 +1463,10 @@ public:
             const std::size_t rem = (it->second.read_pos < it->second.response.body.size())
                                         ? (it->second.response.body.size() - it->second.read_pos)
                                         : 0U;
-            if (out_ptr != 0U) put<std::uint32_t>(out_ptr, static_cast<std::uint32_t>(rem));
+            // Cap each reported chunk to 64 KiB like Windows WinHTTP so large responses stream
+            // incrementally without giant single-chunk guest allocations.
+            const std::size_t avail = std::min<std::size_t>(rem, 65536U);
+            if (out_ptr != 0U) put<std::uint32_t>(out_ptr, static_cast<std::uint32_t>(avail));
             win64_return(s, 1);
         });
         // WinHttpReadData(hRequest, lpBuffer, dwNumberOfBytesToRead, lpdwNumberOfBytesRead)
@@ -1934,9 +1937,11 @@ private:
 
     // --- HTTP / HTTPS execution (Android HttpURLConnection transport OR built-in POSIX HTTP/1.1) ---
     bool perform_http_request(const WinHttpReq& req, NetHttpResponse& out, std::uint32_t& win_err) {
+        std::string host = req.host;
+        while (!host.empty() && host.back() == '/') host.pop_back();
         const std::uint16_t default_port = req.secure ? 443U : 80U;
         const std::uint16_t port = req.port != 0U ? req.port : default_port;
-        std::string url = (req.secure ? "https://" : "http://") + req.host;
+        std::string url = (req.secure ? "https://" : "http://") + host;
         if (port != default_port) url += ":" + std::to_string(port);
         url += req.path;
         std::string headers = req.headers;
@@ -2023,10 +2028,21 @@ private:
                           std::uint32_t& win_err) {
         if (config.http_transport) {
             if (config.http_transport(method, url, extra_headers, body, connect_timeout_ms, read_timeout_ms, out)) {
+                if (config.on_log) {
+                    config.on_log("http " + method + " " + url + " -> " + std::to_string(out.status) +
+                                  " (" + std::to_string(out.body.size()) + " B)");
+                }
                 return true;
             }
-            win_err = kErrorWinhttpCannotConnect;
-            return false;
+            const bool can_fallback_http = (url.rfind("http://", 0U) == 0U);
+            if (config.on_log) {
+                config.on_log("http_transport failed for " + method + " " + url +
+                              (can_fallback_http ? "; trying POSIX HTTP/1.1 fallback" : ""));
+            }
+            if (!can_fallback_http) {
+                win_err = kErrorWinhttpCannotConnect;
+                return false;
+            }
         }
 #if !defined(_WIN32)
         std::string cur_url = url;
@@ -2041,7 +2057,17 @@ private:
                 return false;
             }
             if (https) {
-                // Plain POSIX fallback has no TLS stack; Android wires `config.http_transport`.
+                // Plain POSIX fallback has no TLS stack; if redirected from http:// to https://,
+                // hand off to the platform HTTPS transport when wired.
+                if (hop > 0 && config.http_transport &&
+                    config.http_transport(cur_method, cur_url, extra_headers, cur_body,
+                                          connect_timeout_ms, read_timeout_ms, out)) {
+                    if (config.on_log) {
+                        config.on_log("http redirect->https " + cur_method + " " + cur_url + " -> " +
+                                      std::to_string(out.status) + " (" + std::to_string(out.body.size()) + " B)");
+                    }
+                    return true;
+                }
                 win_err = kErrorWinhttpCannotConnect;
                 return false;
             }
@@ -2096,7 +2122,7 @@ private:
 
             std::string req_str = cur_method + " " + path + " HTTP/1.1\r\nHost: " + host;
             if (port != 80U) req_str += ":" + port_s;
-            req_str += "\r\nConnection: close\r\n";
+            req_str += "\r\nConnection: close\r\nAccept-Encoding: identity\r\n";
             if (!extra_headers.empty()) {
                 req_str += extra_headers;
                 if (req_str.size() < 2U || req_str.substr(req_str.size() - 2U) != "\r\n") req_str += "\r\n";
@@ -2191,6 +2217,10 @@ private:
                 out.body = decode_chunked_body(body_span);
             } else {
                 out.body.assign(body_span.begin(), body_span.end());
+            }
+            if (config.on_log) {
+                config.on_log("http-posix " + cur_method + " " + cur_url + " -> " + std::to_string(out.status) +
+                              " (" + std::to_string(out.body.size()) + " B)");
             }
             return true;
         }

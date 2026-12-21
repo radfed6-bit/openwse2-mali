@@ -28,6 +28,7 @@
 #include "wse/asset/shader.h"
 #include "wse/asset/shader_compiler.h"
 #include "wse/asset/texture_cache.h"
+#include "wse/asset/tga.h"
 #include "wse/game/module_loader_common.h"
 #include "wse/io/binary_stream.h"
 #include "wse/platform/postfx_shaders.h"
@@ -3962,6 +3963,166 @@ void test_dds_full_mip_chain_small_levels() {
     check_chain(true, false, "DXT5");
 }
 
+void test_tga_decode_and_hardening() {
+    auto make_header = [](std::uint8_t id_len, std::uint8_t cmap_type, std::uint8_t img_type,
+                          std::uint16_t w, std::uint16_t h, std::uint8_t bpp, std::uint8_t desc) {
+        std::vector<std::uint8_t> out(18U, 0U);
+        out[0] = id_len;
+        out[1] = cmap_type;
+        out[2] = img_type;
+        out[12] = static_cast<std::uint8_t>(w & 0xFFU);
+        out[13] = static_cast<std::uint8_t>((w >> 8U) & 0xFFU);
+        out[14] = static_cast<std::uint8_t>(h & 0xFFU);
+        out[15] = static_cast<std::uint8_t>((h >> 8U) & 0xFFU);
+        out[16] = bpp;
+        out[17] = desc;
+        return out;
+    };
+
+    // 1. Uncompressed 32-bit BGRA bottom-up with image ID + TGA v2 footer (matches chr_win_shadow.tga).
+    {
+        auto buf = make_header(4U, 0U, 2U, 2U, 2U, 32U, 0x08U);
+        buf.insert(buf.end(), {'N', 'W', 'I', 'D'});
+        // Bottom row (sy=0 -> dy=1): (0,1)=BGRA(10,20,30,40), (1,1)=BGRA(50,60,70,80)
+        // Top row    (sy=1 -> dy=0): (0,0)=BGRA(90,100,110,120), (1,0)=BGRA(130,140,150,160)
+        const std::uint8_t px[] = {
+            10, 20, 30, 40,   50, 60, 70, 80,
+            90, 100, 110, 120, 130, 140, 150, 160,
+        };
+        buf.insert(buf.end(), std::begin(px), std::end(px));
+        // 26-byte TGA v2 footer
+        buf.insert(buf.end(), 26U, 0U);
+
+        wse::asset::TgaImageInfo info{};
+        std::uint32_t w = 0, h = 0;
+        bool has_alpha = false;
+        std::vector<std::uint8_t> rgba;
+        std::string err;
+        expect(wse::asset::peek_tga_header(buf, info, &err) && info.width == 2U && info.height == 2U &&
+                   info.has_alpha && !info.top_down &&
+                   wse::asset::decode_tga_rgba8(buf, w, h, rgba, &has_alpha, &err) &&
+                   w == 2U && h == 2U && has_alpha && rgba.size() == 16U &&
+                   // Top-left (dy=0, dx=0): RGBA(110, 100, 90, 120)
+                   rgba[0] == 110U && rgba[1] == 100U && rgba[2] == 90U && rgba[3] == 120U &&
+                   // Bottom-left (dy=1, dx=0): RGBA(30, 20, 10, 40)
+                   rgba[8] == 30U && rgba[9] == 20U && rgba[10] == 10U && rgba[11] == 40U,
+               "tga: 32-bit bottom-up BGRA with image ID and v2 footer decodes to top-down RGBA8");
+
+        // Verify ETC2 transcode path accepts a decoded TGA DdsImageView (RGBA8 -> ETC2 RGBA8).
+        wse::asset::DdsImageView view{};
+        view.width = w;
+        view.height = h;
+        view.mip_count = 1U;
+        view.face_count = 1U;
+        view.has_alpha = has_alpha;
+        view.format = wse::asset::DdsFormat::R8G8B8A8_UNORM;
+        view.slices.push_back(wse::asset::DdsMipSlice{
+            w, h, w * 4U,
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(rgba.data()), rgba.size()),
+        });
+        wse::asset::etc2::Image etc{};
+        expect(wse::asset::etc2::transcode_dds(view, 0U, etc, &err) &&
+                   etc.format == wse::asset::etc2::Format::rgba8 && etc.levels == 1U,
+               "tga: decoded RGBA8 view transcodes cleanly to ETC2 RGBA8");
+    }
+
+    // 2. Uncompressed 24-bit BGR top-down + right-to-left (desc=0x30, opaque).
+    {
+        auto buf = make_header(0U, 0U, 2U, 2U, 1U, 24U, 0x30U);
+        const std::uint8_t px[] = {1, 2, 3,  4, 5, 6};  // sx=0 -> dx=1, sx=1 -> dx=0
+        buf.insert(buf.end(), std::begin(px), std::end(px));
+        std::uint32_t w = 0, h = 0;
+        bool has_alpha = true;
+        std::vector<std::uint8_t> rgba;
+        expect(wse::asset::decode_tga_rgba8(buf, w, h, rgba, &has_alpha) &&
+                   w == 2U && h == 1U && !has_alpha &&
+                   rgba[0] == 6U && rgba[1] == 5U && rgba[2] == 4U && rgba[3] == 255U &&
+                   rgba[4] == 3U && rgba[5] == 2U && rgba[6] == 1U && rgba[7] == 255U,
+               "tga: 24-bit top-down RTL BGR decodes with opaque alpha");
+    }
+
+    // 3. RLE 32-bit BGRA (type 10, bottom-up, run wrapping across scanlines, matches shadow_default.tga).
+    {
+        auto buf = make_header(0U, 0U, 10U, 2U, 2U, 32U, 0x08U);
+        // RLE run of 3 pixels: BGRA(0, 0, 0, 180) covering (0,1), (1,1), (0,0)
+        buf.push_back(0x82U);
+        buf.insert(buf.end(), {0U, 0U, 0U, 180U});
+        // Raw packet of 1 pixel: BGRA(10, 20, 30, 255) at (1,0)
+        buf.push_back(0x00U);
+        buf.insert(buf.end(), {10U, 20U, 30U, 255U});
+        std::uint32_t w = 0, h = 0;
+        bool has_alpha = false;
+        std::vector<std::uint8_t> rgba;
+        expect(wse::asset::decode_tga_rgba8(buf, w, h, rgba, &has_alpha) &&
+                   w == 2U && h == 2U && has_alpha &&
+                   // Top row: (0,0)=run(0,0,0,180), (1,0)=raw(30,20,10,255)
+                   rgba[0] == 0U && rgba[3] == 180U &&
+                   rgba[4] == 30U && rgba[5] == 20U && rgba[6] == 10U && rgba[7] == 255U &&
+                   // Bottom row: (0,1)=run, (1,1)=run
+                   rgba[8] == 0U && rgba[11] == 180U &&
+                   rgba[12] == 0U && rgba[15] == 180U,
+               "tga: RLE type 10 handles scanline-wrapping runs and raw packets");
+    }
+
+    // 4. Grayscale (type 3 8-bit, type 11 RLE 16-bit L8A8) and 16-bit A1R5G5B5.
+    {
+        auto g8 = make_header(0U, 0U, 3U, 2U, 1U, 8U, 0x20U);
+        g8.insert(g8.end(), {64U, 200U});
+        std::uint32_t w = 0, h = 0;
+        bool has_alpha = true;
+        std::vector<std::uint8_t> rgba;
+        expect(wse::asset::decode_tga_rgba8(g8, w, h, rgba, &has_alpha) && !has_alpha &&
+                   rgba[0] == 64U && rgba[1] == 64U && rgba[2] == 64U && rgba[3] == 255U &&
+                   rgba[4] == 200U && rgba[7] == 255U,
+               "tga: 8-bit grayscale decodes to opaque RGBA8");
+
+        auto g16 = make_header(0U, 0U, 11U, 2U, 1U, 16U, 0x28U);
+        g16.push_back(0x81U);  // RLE run of 2
+        g16.insert(g16.end(), {128U, 99U});
+        expect(wse::asset::decode_tga_rgba8(g16, w, h, rgba, &has_alpha) && has_alpha &&
+                   rgba[0] == 128U && rgba[3] == 99U && rgba[4] == 128U && rgba[7] == 99U,
+               "tga: RLE 16-bit grayscale+alpha decodes cleanly");
+
+        auto rgb16 = make_header(0U, 0U, 2U, 1U, 1U, 16U, 0x21U);
+        // A=1, R5=31, G5=0, B5=0 => 0xFC00 little-endian (0x00, 0xFC)
+        rgb16.insert(rgb16.end(), {0x00U, 0xFCU});
+        expect(wse::asset::decode_tga_rgba8(rgb16, w, h, rgba, &has_alpha) && has_alpha &&
+                   rgba[0] == 255U && rgba[1] == 0U && rgba[2] == 0U && rgba[3] == 255U,
+               "tga: 16-bit A1R5G5B5 expands 5-bit channels and 1-bit alpha");
+    }
+
+    // 5. Hardening: malformed/truncated/unsupported buffers must be rejected cleanly.
+    {
+        std::uint32_t w = 0, h = 0;
+        std::vector<std::uint8_t> rgba;
+        std::string err;
+        const std::vector<std::uint8_t> short_buf(10U, 0U);
+        expect(!wse::asset::decode_tga_rgba8(short_buf, w, h, rgba, nullptr, &err),
+               "tga hardening: rejects < 18-byte buffer");
+
+        auto cmap = make_header(0U, 1U, 2U, 1U, 1U, 32U, 0x08U);
+        cmap.insert(cmap.end(), {0, 0, 0, 255});
+        expect(!wse::asset::decode_tga_rgba8(cmap, w, h, rgba),
+               "tga hardening: rejects color-mapped TGA");
+
+        auto bad_desc = make_header(0U, 0U, 2U, 1U, 1U, 32U, 0x48U);
+        bad_desc.insert(bad_desc.end(), {0, 0, 0, 255});
+        expect(!wse::asset::decode_tga_rgba8(bad_desc, w, h, rgba),
+               "tga hardening: rejects reserved descriptor bits");
+
+        auto trunc = make_header(0U, 0U, 2U, 4U, 4U, 32U, 0x08U);
+        trunc.insert(trunc.end(), 10U, 0U);
+        expect(!wse::asset::decode_tga_rgba8(trunc, w, h, rgba),
+               "tga hardening: rejects truncated uncompressed payload");
+
+        auto rle_over = make_header(0U, 0U, 10U, 2U, 1U, 32U, 0x08U);
+        rle_over.push_back(0x83U);  // run of 4 into a 2-pixel image
+        rle_over.insert(rle_over.end(), {0, 0, 0, 255});
+        expect(!wse::asset::decode_tga_rgba8(rle_over, w, h, rgba),
+               "tga hardening: rejects RLE packet overflowing image pixel count");
+    }
+}
+
 }  // namespace
 
 namespace wse::selftest {
@@ -3983,6 +4144,7 @@ int run_asset_suite(const char* fixture_path) {
     test_r5b_postfx();
     test_etc2_transcode_and_texture_cache();
     test_dds_full_mip_chain_small_levels();
+    test_tga_decode_and_hardening();
 
     if (failures == 0) {
         std::printf("asset tests: PASS\n");

@@ -2272,22 +2272,30 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         sys.input_hub = &wse::recomp::shim::RecompInputHub::shared();
     };
     // Enable live Winsock2 + Android HttpURLConnection (HTTPS/HTTP) + FastDL file writes for multiplayer.
-    jclass r4_native_global = nullptr;
-    jmethodID mid_http_req = nullptr;
-    if (vm != nullptr && env != nullptr) {
+    static jclass g_r4_native_global = nullptr;
+    static jmethodID g_mid_http_req = nullptr;
+    if (g_mid_http_req == nullptr && vm != nullptr && env != nullptr) {
         if (jclass local_cls = env->FindClass("org/wse2/android/launcher/R4Native"); local_cls != nullptr) {
-            r4_native_global = static_cast<jclass>(env->NewGlobalRef(local_cls));
-            mid_http_req = env->GetStaticMethodID(
+            jmethodID mid = env->GetStaticMethodID(
                 local_cls, "httpRequest",
                 "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BII)[B");
-            if (clear_if_exception(env)) mid_http_req = nullptr;
+            if (!clear_if_exception(env) && mid != nullptr) {
+                g_r4_native_global = static_cast<jclass>(env->NewGlobalRef(local_cls));
+                g_mid_http_req = mid;
+            }
             env->DeleteLocalRef(local_cls);
         } else {
             (void)clear_if_exception(env);
         }
+        if (g_mid_http_req == nullptr) {
+            report("net: R4Native.httpRequest JNI lookup failed (using POSIX HTTP fallback only)\n");
+        }
     }
+    jclass r4_native_global = g_r4_native_global;
+    jmethodID mid_http_req = g_mid_http_req;
     wse::recomp::shim::Net::created_hook() = [vm, r4_native_global, mid_http_req](wse::recomp::shim::Net& net) {
         net.config.online = true;
+        net.config.on_log = [](const std::string& msg) { report("net: " + msg + "\n"); };
         if (vm != nullptr && r4_native_global != nullptr && mid_http_req != nullptr) {
             net.config.http_transport = [vm, r4_native_global, mid_http_req](
                                             const std::string& method,

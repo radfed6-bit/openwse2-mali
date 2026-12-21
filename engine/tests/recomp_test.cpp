@@ -11014,7 +11014,7 @@ int run_recomp_suite(const char* fixture_path) {
         const std::uint16_t srv_port = ntohs(srv_sa.sin_port);
         std::thread srv_thread([srv_fd, srv_ok]() {
             if (!srv_ok) return;
-            for (int req_i = 0; req_i < 2; ++req_i) {
+            for (int req_i = 0; req_i < 3; ++req_i) {
                 const int cfd = ::accept(srv_fd, nullptr, nullptr);
                 if (cfd < 0) break;
                 char req_buf[1024]{};
@@ -11024,10 +11024,19 @@ int run_recomp_suite(const char* fixture_path) {
                 if (req_str.find("/servers") != std::string::npos) {
                     resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
                            "7\r\n1.2.3.4\r\n6\r\n:7240\n\r\n0\r\n\r\n";
+                } else if (req_str.find("/fallback") != std::string::npos) {
+                    const std::string payload(70000U, 'S');
+                    resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                           "\r\nConnection: close\r\n\r\n" + payload;
                 } else {
                     resp = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nfastdl-map01";
                 }
-                (void)::send(cfd, resp.data(), resp.size(), 0);
+                std::size_t off = 0;
+                while (off < resp.size()) {
+                    const ssize_t w = ::send(cfd, resp.data() + off, resp.size() - off, 0);
+                    if (w <= 0) break;
+                    off += static_cast<std::size_t>(w);
+                }
                 (void)::close(cfd);
             }
             (void)::close(srv_fd);
@@ -11066,6 +11075,34 @@ int run_recomp_suite(const char* fixture_path) {
                    std::string(fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].begin(),
                                fastdl_files["C:\\WSE2\\Modules\\NW\\map.sco"].end()) == "fastdl-map01",
                "net online: URLDownloadToFileA downloads file for FastDL");
+
+        // 3b. Failing platform http_transport on plain http:// falls back to POSIX HTTP/1.1,
+        // and WinHttpQueryDataAvailable chunks bodies > 64 KiB cleanly.
+        bool transport_called = false;
+        net.config.http_transport = [&](const std::string&, const std::string&, const std::string&,
+                                        std::span<const std::uint8_t>, int, int, sh::NetHttpResponse&) {
+            transport_called = true;
+            return false;
+        };
+        const std::u16string fb_path = u"/fallback";
+        const std::uint64_t hs_fb = H("WinHttpOpen", {va(ua.c_str()), 0, 0, 0, 0});
+        const std::uint64_t hc_fb = H("WinHttpConnect", {hs_fb, va(host_w.c_str()), srv_port, 0});
+        const std::uint64_t hr_fb = H("WinHttpOpenRequest", {hc_fb, va(verb_w.c_str()), va(fb_path.c_str()), 0, 0, 0, 0});
+        std::uint32_t fb_avail1 = 0, fb_avail2 = 0, fb_avail3 = 0, fb_got1 = 0, fb_got2 = 0;
+        std::vector<char> fb_buf1(65536U, '\0'), fb_buf2(8192U, '\0');
+        expect(H("WinHttpSendRequest", {hr_fb, 0, 0, 0, 0, 0, 0}) == 1 &&
+                   H("WinHttpReceiveResponse", {hr_fb, 0}) == 1 &&
+                   transport_called &&
+                   H("WinHttpQueryDataAvailable", {hr_fb, va(&fb_avail1)}) == 1 && fb_avail1 == 65536U &&
+                   H("WinHttpReadData", {hr_fb, va(fb_buf1.data()), fb_avail1, va(&fb_got1)}) == 1 && fb_got1 == 65536U &&
+                   H("WinHttpQueryDataAvailable", {hr_fb, va(&fb_avail2)}) == 1 && fb_avail2 == 4464U &&
+                   H("WinHttpReadData", {hr_fb, va(fb_buf2.data()), fb_avail2, va(&fb_got2)}) == 1 && fb_got2 == 4464U &&
+                   H("WinHttpQueryDataAvailable", {hr_fb, va(&fb_avail3)}) == 1 && fb_avail3 == 0U &&
+                   fb_buf1[0] == 'S' && fb_buf2[4463] == 'S',
+               "net online: plain http:// falls back to POSIX HTTP/1.1 when http_transport fails and streams in 64 KiB chunks");
+        H("WinHttpCloseHandle", {hr_fb});
+        H("WinHttpCloseHandle", {hc_fb});
+        H("WinHttpCloseHandle", {hs_fb});
         srv_thread.join();
 
         // 4. Custom HTTPS transport callback for WINHTTP_FLAG_SECURE
@@ -11187,6 +11224,34 @@ int run_recomp_suite(const char* fixture_path) {
                 if (b.id == "chat_team") has_team_chat = true;
             }
             expect(has_chat && has_team_chat, "multiplayer HUD: shows both global Chat (T) and Team Chat (Y)");
+        }
+
+        // 4. D3DX9 TGA header parsing for Napoleonic Wars shadow/bloom textures (chr_win_shadow.tga)
+        {
+            wse::recomp::Runtime rt;
+            wse::recomp::shim::D3d9 d3d(rt);
+            (void)d3d.install();
+            wse::recomp::GuestStack stack(64 * 1024);
+            wse::recomp::CpuState s;
+            stack.prepare(s);
+            rt.attach(s);
+            std::vector<std::uint8_t> tga(18U + 64U * 32U * 4U, 0U);
+            tga[2] = 2U;    // uncompressed true-color
+            tga[12] = 64U;  // width = 64
+            tga[14] = 32U;  // height = 32
+            tga[16] = 32U;  // 32 bpp BGRA
+            tga[17] = 8U;   // 8-bit alpha, bottom-up
+            std::uint32_t img_info[7]{};
+            std::uint64_t out_tex = 0U;
+            auto va = [](const void* p) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p)); };
+            const std::uint64_t hr = u32_test::call(
+                rt, s, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemoryEx",
+                {0, va(tga.data()), tga.size(), 0xFFFFFFFFU, 0xFFFFFFFFU, 1, 0, 0xFFFFFFFFU, 1, 1, 1, 0,
+                 va(img_info), 0, va(&out_tex)});
+            expect(hr == 0U && out_tex != 0U &&
+                       img_info[0] == 64U && img_info[1] == 32U && img_info[3] == 1U &&
+                       img_info[4] == wse::recomp::shim::kD3dFmtA8R8G8B8 && img_info[6] == 2U,
+                   "NW TGA texture: D3DXCreateTextureFromFileInMemoryEx populates 64x32 A8R8G8B8 D3DXIFF_TGA");
         }
     }
     if (g_failures == 0) {

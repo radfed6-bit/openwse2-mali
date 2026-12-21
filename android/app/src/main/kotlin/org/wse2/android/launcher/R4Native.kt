@@ -278,6 +278,10 @@ object R4Native {
                     conn.doOutput = true
                     conn.setFixedLengthStreamingMode(currentBody.size)
                     conn.outputStream.use { it.write(currentBody) }
+                } else if (currentMethod == "POST" || currentMethod == "PUT") {
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(0)
+                    conn.outputStream.use { }
                 }
                 val status = conn.responseCode
                 if (status in listOf(301, 302, 303, 307, 308)) {
@@ -285,7 +289,7 @@ object R4Native {
                     conn.disconnect()
                     if (!loc.isNullOrEmpty()) {
                         currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
-                        if (status == 303) {
+                        if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
                             currentMethod = "GET"
                             currentBody = null
                         }
@@ -306,8 +310,10 @@ object R4Native {
                 }
                 return out
             }
+            android.util.Log.w("WSE2-Net", "httpRequest($method, $url): too many redirects")
             null
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("WSE2-Net", "httpRequest($method, $url) failed: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
     }

@@ -7,12 +7,14 @@
 #include "d3d9_vulkan.h"
 #include "driver_loader_internal.h"
 
+#include "wse/asset/bmp.h"
 #include "wse/asset/dds.h"
 #include "wse/asset/etc2.h"
 #include "wse/asset/etc2_decode.h"
 #include "wse/asset/shader.h"
 #include "wse/asset/shader_compiler.h"
 #include "wse/asset/texture_cache.h"
+#include "wse/asset/tga.h"
 #include "wse/platform/frame_presenter.h"
 #include "wse/platform/postfx_shaders.h"
 #include "wse/recomp/d3d9_shader.h"
@@ -9146,12 +9148,57 @@ void VulkanD3d9Backend::upload_texture_dds(std::uint64_t id, std::span<const std
     }
 
     wse::asset::DdsImageView view;
+    std::vector<std::uint8_t> decoded_rgba;
     const auto byte_span = std::span<const std::byte>(reinterpret_cast<const std::byte*>(dds_bytes.data()), dds_bytes.size());
     std::string dds_err;
     if (!wse::asset::parse_dds(byte_span, view, &dds_err) || view.mip_count == 0U || view.face_count == 0U) {
-        const std::lock_guard<std::mutex> lock(impl_->api_mutex);
-        impl_->last_error = "parse_dds failed: " + dds_err;
-        return;
+        // Warband and DLCs such as Napoleonic Wars ship UI, shadow, and sun bloom textures as
+        // uncompressed or RLE .tga (chr_win_shadow.tga, shadow_default.tga, sun_bloom.tga) or .bmp.
+        // Decode them into a 1-level RGBA8 DdsImageView so they upload cleanly through ETC2/RGBA8
+        // instead of falling back to the 1x1 white placeholder texture.
+        std::uint32_t dec_w = 0U, dec_h = 0U;
+        bool dec_has_alpha = false;
+        std::string alt_err;
+        bool alt_ok = wse::asset::decode_tga_rgba8(dds_bytes, dec_w, dec_h, decoded_rgba, &dec_has_alpha, &alt_err);
+        if (!alt_ok) {
+            wse::asset::DecodedBmp bmp;
+            if (wse::asset::decode_bmp(dds_bytes, bmp, &alt_err) && bmp.width > 0U && bmp.height > 0U) {
+                dec_w = bmp.width;
+                dec_h = bmp.height;
+                dec_has_alpha = false;
+                decoded_rgba.resize(bmp.argb.size() * 4U);
+                for (std::size_t i = 0; i < bmp.argb.size(); ++i) {
+                    const std::uint32_t px = bmp.argb[i];
+                    decoded_rgba[i * 4U + 0U] = static_cast<std::uint8_t>((px >> 16U) & 0xFFU);
+                    decoded_rgba[i * 4U + 1U] = static_cast<std::uint8_t>((px >> 8U) & 0xFFU);
+                    decoded_rgba[i * 4U + 2U] = static_cast<std::uint8_t>(px & 0xFFU);
+                    decoded_rgba[i * 4U + 3U] = 255U;
+                }
+                alt_ok = true;
+            }
+        }
+        if (!alt_ok || dec_w == 0U || dec_h == 0U ||
+            decoded_rgba.size() < static_cast<std::size_t>(dec_w) * dec_h * 4U) {
+            const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+            impl_->last_error = "parse_dds failed: " + dds_err;
+            return;
+        }
+        view = {};
+        view.width = dec_w;
+        view.height = dec_h;
+        view.mip_count = 1U;
+        view.face_count = 1U;
+        view.is_cubemap = false;
+        view.has_alpha = dec_has_alpha;
+        view.format = dec_has_alpha ? wse::asset::DdsFormat::R8G8B8A8_UNORM
+                                    : wse::asset::DdsFormat::R8G8B8X8_UNORM;
+        view.slices.push_back(wse::asset::DdsMipSlice{
+            dec_w,
+            dec_h,
+            dec_w * 4U,
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(decoded_rgba.data()),
+                                       decoded_rgba.size()),
+        });
     }
 
     const int kind = (view.is_cubemap && view.face_count >= 6U) ? 1 : 0;

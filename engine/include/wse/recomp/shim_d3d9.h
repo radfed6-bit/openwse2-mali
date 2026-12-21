@@ -45,7 +45,9 @@
 #include <string>
 #include <vector>
 
+#include "wse/asset/bmp.h"
 #include "wse/asset/dds.h"
+#include "wse/asset/tga.h"
 #include "wse/recomp/com_vtables.h"
 #include "wse/recomp/cpu_state.h"
 #include "wse/recomp/d3d9_backend.h"
@@ -1300,6 +1302,26 @@ private:
             img.file_format = 4;  // D3DXIFF_DDS
             if ((u32(112) & 0x200U) != 0) img.type = 5;  // DDSCAPS2_CUBEMAP -> D3DRTYPE_CUBETEXTURE
             if (img.depth > 1) img.type = 4;
+        } else if (b.size() >= 54 && b[0] == 'B' && b[1] == 'M') {
+            wse::asset::DecodedBmp bmp;
+            if (wse::asset::decode_bmp(b, bmp) && bmp.width > 0U && bmp.height > 0U) {
+                img.width = bmp.width;
+                img.height = bmp.height;
+                img.depth = 1;
+                img.levels = 1;
+                img.format = kD3dFmtX8R8G8B8;
+                img.file_format = 0;  // D3DXIFF_BMP
+            }
+        } else {
+            wse::asset::TgaImageInfo tga{};
+            if (wse::asset::peek_tga_header(b, tga)) {
+                img.width = tga.width;
+                img.height = tga.height;
+                img.depth = 1;
+                img.levels = 1;
+                img.format = tga.has_alpha ? kD3dFmtA8R8G8B8 : kD3dFmtX8R8G8B8;
+                img.file_format = 2;  // D3DXIFF_TGA
+            }
         }
         return img;
     }
