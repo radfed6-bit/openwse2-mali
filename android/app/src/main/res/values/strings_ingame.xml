@@ -62,8 +62,11 @@
     <string name="kbd_mode_live">Live</string>
     <string name="kbd_mode_draft">Draft</string>
     <string name="kbd_hint_live">Streaming live keystrokes…</string>
+    <string name="kbd_hint_simple">Type message…</string>
     <string name="kbd_hint_draft">Type text, then tap Enter…</string>
     <string name="kbd_enter">↵ Enter</string>
+    <string name="kbd_send">↵</string>
+    <string name="kbd_pc_keys">PC</string>
 
     <string name="ingame_mod_keys_title">New mod keybinds detected</string>
     <string name="ingame_mod_keys_body">%1$s — not bound on your controller yet</string>

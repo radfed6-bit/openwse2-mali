@@ -97,6 +97,25 @@
     <string name="controls_inspector_border_color">Цвет рамки</string>
     <string name="controls_inspector_follow_theme">Как в общей теме</string>
 
+    <string name="controls_add_button">+ Добавить кнопку</string>
+    <string name="controls_custom_buttons_count">Своих кнопок: %1$d</string>
+    <string name="controls_canvas_tip">Перетаскивайте · Нажмите на кнопку для настройки</string>
+    <string name="controls_add_dialog_title">Добавить свою кнопку</string>
+    <string name="controls_add_dialog_confirm">Добавить</string>
+    <string name="controls_custom_key_label">Клавиша ПК</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_special">Стрелки и др.</string>
+    <string name="controls_custom_modifiers">Модификаторы</string>
+    <string name="controls_custom_press_mode">Режим нажатия</string>
+    <string name="controls_custom_mode_hold">Удержание</string>
+    <string name="controls_custom_mode_toggle">Переключатель</string>
+    <string name="controls_custom_icon_text">Текст на кнопке</string>
+    <string name="controls_custom_key_summary">Клавиша: %1$s · %2$s</string>
+    <string name="controls_custom_change_key">Сменить клавишу</string>
+    <string name="controls_custom_delete_button">Удалить кнопку</string>
+
     <string name="icon_cat_all">Все</string>
     <string name="icon_cat_core">Основа</string>
     <string name="icon_cat_map_ui">Карта и UI</string>
@@ -137,6 +156,9 @@
     <string name="icon_cancel">Отмена X</string>
     <string name="icon_keyboard">Клавиатура</string>
     <string name="icon_chat">Чат</string>
+    <string name="icon_chat_all">Чат (T)</string>
+    <string name="icon_chat_team">Команда (Y)</string>
+    <string name="icon_chat_local">Локальный (O)</string>
     <string name="icon_spell">Заклинание</string>
     <string name="icon_blessing">Благослов.</string>
     <string name="icon_whistle">Свист</string>

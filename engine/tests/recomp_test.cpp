@@ -8636,6 +8636,97 @@ void test_r6_input_shims_and_adaptive_touch() {
             const auto custom_circles = uhub.visible_custom_icon_buttons(1920U, 1080U);
             expect(custom_circles.size() == 1U && custom_circles[0].id == "attack",
                    "Layout v2: visible_custom_icon_buttons reports external-image button circle");
+
+            // (g) v2 -> v3 chat icon migration & v3 user custom buttons (chords, toggle, centered keycap, delete):
+            {
+                RecompInputHub chub;
+                chub.set_screen_size(1600, 720);
+                chub.set_surface_size(1600, 720);
+                chub.on_show_cursor(false);
+                chub.set_inferred_scene(TouchScene::battle);
+                BattleContextFlags mctx{};
+                mctx.known_mask = BattleContextFlags::kMultiplayer;
+                mctx.value_mask = BattleContextFlags::kMultiplayer;
+                chub.set_battle_context(mctx);
+
+                // Legacy v2 layout with old shared "chat" bubble upgrades to distinct T / Y icons.
+                const std::string v2_chat =
+                    "{\"version\":2,\"buttons\":{\"chat\":[0.315,0.095,0.088,1],\"chat_team\":[0.388,0.095,0.088,1]},"
+                    "\"meta\":{\"chat\":{\"label\":\"Chat\",\"icon\":\"chat\"},\"chat_team\":{\"label\":\"Team\",\"icon\":\"chat\"}}}";
+                expect(chub.import_layout_json(v2_chat), "Layout v2->v3: imports legacy chat layout");
+                const auto chat_vis = chub.visible_buttons_snapshot();
+                auto find_by_id = [](const std::vector<TouchButtonSpec>& list, std::string_view id) -> const TouchButtonSpec* {
+                    for (const auto& b : list) {
+                        if (b.id == id) return &b;
+                    }
+                    return nullptr;
+                };
+                const TouchButtonSpec* c_all = find_by_id(chat_vis, "chat");
+                const TouchButtonSpec* c_team = find_by_id(chat_vis, "chat_team");
+                const TouchButtonSpec* c_local = find_by_id(chat_vis, "chat_local");
+                expect(c_all != nullptr && c_all->icon == wse::platform::TouchIconId::chat_all &&
+                           c_team != nullptr && c_team->icon == wse::platform::TouchIconId::chat_team &&
+                           c_local != nullptr && c_local->icon == wse::platform::TouchIconId::chat_local &&
+                           c_local->dik_code == dik::kO,
+                       "Chat buttons: T (chat_all), Y (chat_team), and O (chat_local) are distinct and visible in MP");
+
+                // v3 custom buttons: Ctrl+U hold (keycap text "none") + H toggle
+                const std::string v3_custom =
+                    "{\"version\":3,\"buttons\":{\"user_btn_1\":[0.50,0.42,0.095,1],\"user_btn_2\":[0.62,0.42,0.095,1]},"
+                    "\"meta\":{\"user_btn_1\":{\"label\":\"U\",\"icon\":\"none\"},\"user_btn_2\":{\"label\":\"Hold\",\"icon\":\"chat_local\"}},"
+                    "\"custom_buttons\":["
+                    "{\"id\":\"user_btn_1\",\"label\":\"U\",\"scene\":\"battle\",\"icon\":\"none\",\"dik\":22,\"ctrl\":1,\"shift\":0,\"alt\":0,\"toggle\":0,\"nx\":0.50,\"ny\":0.42,\"size\":0.095,\"visible\":1},"
+                    "{\"id\":\"user_btn_2\",\"label\":\"Hold\",\"scene\":\"battle\",\"icon\":\"chat_local\",\"dik\":35,\"ctrl\":0,\"shift\":0,\"alt\":0,\"toggle\":1,\"nx\":0.62,\"ny\":0.42,\"size\":0.095,\"visible\":1}"
+                    "]}";
+                expect(chub.import_layout_json(v3_custom), "Layout v3: imports user custom buttons");
+                const auto v3_vis = chub.visible_buttons_snapshot();
+                const TouchButtonSpec* ub1 = find_by_id(v3_vis, "user_btn_1");
+                const TouchButtonSpec* ub2 = find_by_id(v3_vis, "user_btn_2");
+                expect(ub1 != nullptr && ub1->is_user_custom && ub1->icon == wse::platform::TouchIconId::none &&
+                           ub1->need_ctrl && ub1->dik_code == dik::kU &&
+                           ub2 != nullptr && ub2->is_user_custom && ub2->dik_code == dik::kH,
+                       "Layout v3: custom buttons appear in assigned scene with keycap/icon and chord metadata");
+
+                // Hold Ctrl+U custom button: both LCtrl and U are down while pressed and released on up.
+                std::uint8_t cks[256]{};
+                chub.on_touch_event(81, 0, ub1->nx * 1600.0F, ub1->ny * 720.0F);
+                chub.fill_dinput_keyboard_state(cks, sizeof(cks));
+                const bool chord_down = (cks[dik::kLCtrl] == 0x80U && cks[dik::kU] == 0x80U);
+                chub.on_touch_event(81, 1, ub1->nx * 1600.0F, ub1->ny * 720.0F);
+                chub.fill_dinput_keyboard_state(cks, sizeof(cks));
+                const bool chord_up = (cks[dik::kLCtrl] == 0x00U && cks[dik::kU] == 0x00U);
+                expect(chord_down && chord_up, "Layout v3: custom chord button presses and releases Ctrl+U cleanly");
+
+                // Toggle H custom button: latches on tap 1, unlatches on tap 2.
+                chub.on_touch_event(82, 0, ub2->nx * 1600.0F, ub2->ny * 720.0F);
+                chub.on_touch_event(82, 1, ub2->nx * 1600.0F, ub2->ny * 720.0F);
+                chub.fill_dinput_keyboard_state(cks, sizeof(cks));
+                const bool tog_on = (cks[dik::kH] == 0x80U);
+                chub.on_touch_event(83, 0, ub2->nx * 1600.0F, ub2->ny * 720.0F);
+                chub.on_touch_event(83, 1, ub2->nx * 1600.0F, ub2->ny * 720.0F);
+                chub.fill_dinput_keyboard_state(cks, sizeof(cks));
+                const bool tog_off = (cks[dik::kH] == 0x00U);
+                expect(tog_on && tog_off, "Layout v3: custom toggle button latches and releases cleanly");
+
+                // Export preserves custom_buttons and deletion removes removed entries.
+                const std::string exp3 = chub.export_layout_json();
+                expect(exp3.find("\"version\":3") != std::string::npos &&
+                           exp3.find("\"custom_buttons\":[") != std::string::npos &&
+                           exp3.find("\"user_btn_1\"") != std::string::npos &&
+                           exp3.find("\"user_btn_2\"") != std::string::npos,
+                       "Layout v3: export_layout_json serializes custom_buttons array");
+
+                const std::string v3_deleted =
+                    "{\"version\":3,\"buttons\":{\"user_btn_1\":[0.50,0.42,0.095,1]},"
+                    "\"meta\":{\"user_btn_1\":{\"label\":\"U\",\"icon\":\"none\"}},"
+                    "\"custom_buttons\":["
+                    "{\"id\":\"user_btn_1\",\"label\":\"U\",\"scene\":\"battle\",\"icon\":\"none\",\"dik\":22,\"ctrl\":1,\"shift\":0,\"alt\":0,\"toggle\":0,\"nx\":0.50,\"ny\":0.42,\"size\":0.095,\"visible\":1}"
+                    "]}";
+                expect(chub.import_layout_json(v3_deleted), "Layout v3: re-import after deleting user_btn_2 succeeds");
+                const auto after_del = chub.visible_buttons_snapshot();
+                expect(find_by_id(after_del, "user_btn_1") != nullptr && find_by_id(after_del, "user_btn_2") == nullptr,
+                       "Layout v3: deleted custom button is removed cleanly");
+            }
         }
     }
 }
@@ -11244,11 +11335,16 @@ int run_recomp_suite(const char* fixture_path) {
             const TouchButtonSpec* kick_btn = find_vis(vis, "kick");
             const TouchButtonSpec* crouch_btn = find_vis(vis, "crouch");
             const TouchButtonSpec* nw_menu_btn = find_vis(vis, "mod_menu");
-            expect(find_vis(vis, "chat") != nullptr && find_vis(vis, "chat_team") != nullptr &&
+            const TouchButtonSpec* chat_all_btn = find_vis(vis, "chat");
+            const TouchButtonSpec* chat_team_btn = find_vis(vis, "chat_team");
+            const TouchButtonSpec* chat_local_btn = find_vis(vis, "chat_local");
+            expect(chat_all_btn != nullptr && chat_all_btn->icon == wse::platform::TouchIconId::chat_all &&
+                       chat_team_btn != nullptr && chat_team_btn->icon == wse::platform::TouchIconId::chat_team &&
+                       chat_local_btn != nullptr && chat_local_btn->icon == wse::platform::TouchIconId::chat_local &&
                        cheer_btn != nullptr && bayonet_btn != nullptr && bayonet_btn->label == "Bayonet" &&
                        kick_btn != nullptr && crouch_btn != nullptr && nw_menu_btn != nullptr &&
                        nw_menu_btn->label == "NW" && find_vis(vis, "nw_surrender") == nullptr,
-                   "NW Battle HUD: directly shows Cheer(C), Bayonet(X), Kick(E), Crouch(Z), Chat(T/Y), and NW drawer toggle");
+                   "NW Battle HUD: directly shows Cheer(C), Bayonet(X), Kick(E), Crouch(Z), Chat(T/Y/O), and NW drawer toggle");
 
             // Tapping Cheer (C), Bayonet (X), and Crouch (Z) emits clean press + release edges (never latches Z).
             std::uint8_t ks[256]{};
@@ -11264,8 +11360,9 @@ int run_recomp_suite(const char* fixture_path) {
                 return down_ok && up_ok;
             };
             expect(tap_button(*cheer_btn, 41, dik::kC) && tap_button(*bayonet_btn, 42, dik::kX) &&
-                       tap_button(*crouch_btn, 43, dik::kZ) && tap_button(*crouch_btn, 44, dik::kZ),
-                   "NW Battle HUD: Cheer(C), Bayonet(X), and Crouch(Z) emit reliable press/release edges");
+                       tap_button(*crouch_btn, 43, dik::kZ) && tap_button(*crouch_btn, 44, dik::kZ) &&
+                       tap_button(*chat_local_btn, 440, dik::kO),
+                   "NW Battle HUD: Cheer(C), Bayonet(X), Crouch(Z), and Local Chat(O) emit reliable press/release edges");
 
             // Expanding NW drawer reveals Surrender(P), Salute(V), Volley(F4), Officer(O), Action B(B), and Artillery D-pad.
             hub.on_touch_event(45, 0, nw_menu_btn->nx * 1600.0F, nw_menu_btn->ny * 720.0F);

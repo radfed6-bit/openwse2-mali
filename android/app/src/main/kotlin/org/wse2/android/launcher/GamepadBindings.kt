@@ -305,11 +305,48 @@ object ModKeybindCatalog {
         0x3B to "F1", 0x3C to "F2", 0x3D to "F3", 0x3E to "F4",
         0x3F to "F5", 0x40 to "F6", 0x41 to "F7", 0x42 to "F8",
         0x43 to "F9", 0x44 to "F10", 0x57 to "F11", 0x58 to "F12",
-        0xC7 to "Home", 0xC8 to "Up", 0xCB to "Left", 0xCD to "Right", 0xCF to "End", 0xD0 to "Down",
+        0xC7 to "Home", 0xC8 to "Up", 0xC9 to "PgUp", 0xCB to "Left", 0xCD to "Right",
+        0xCF to "End", 0xD0 to "Down", 0xD1 to "PgDn",
         0xD2 to "Insert", 0xD3 to "Del"
     )
 
+    val LETTER_KEYS: List<Pair<Int, String>> = listOf(
+        0x1E to "A", 0x30 to "B", 0x2E to "C", 0x20 to "D", 0x12 to "E", 0x21 to "F",
+        0x22 to "G", 0x23 to "H", 0x17 to "I", 0x24 to "J", 0x25 to "K", 0x26 to "L",
+        0x32 to "M", 0x31 to "N", 0x18 to "O", 0x19 to "P", 0x10 to "Q", 0x13 to "R",
+        0x1F to "S", 0x14 to "T", 0x16 to "U", 0x2F to "V", 0x11 to "W", 0x2D to "X",
+        0x15 to "Y", 0x2C to "Z"
+    )
+
+    val NUMBER_KEYS: List<Pair<Int, String>> = listOf(
+        0x02 to "1", 0x03 to "2", 0x04 to "3", 0x05 to "4", 0x06 to "5",
+        0x07 to "6", 0x08 to "7", 0x09 to "8", 0x0A to "9", 0x0B to "0"
+    )
+
+    val FUNCTION_KEYS: List<Pair<Int, String>> = listOf(
+        0x3B to "F1", 0x3C to "F2", 0x3D to "F3", 0x3E to "F4",
+        0x3F to "F5", 0x40 to "F6", 0x41 to "F7", 0x42 to "F8",
+        0x43 to "F9", 0x44 to "F10", 0x57 to "F11", 0x58 to "F12"
+    )
+
+    val SPECIAL_KEYS: List<Pair<Int, String>> = listOf(
+        0x39 to "Space", 0x1C to "Enter", 0x0F to "Tab", 0x0E to "Backspace", 0x01 to "Esc",
+        0xC8 to "Up", 0xD0 to "Down", 0xCB to "Left", 0xCD to "Right",
+        0x29 to "`", 0x0C to "-", 0x0D to "=", 0x1A to "[", 0x1B to "]", 0x2B to "\\",
+        0x27 to ";", 0x28 to "'", 0x33 to ",", 0x34 to ".", 0x35 to "/",
+        0xC7 to "Home", 0xCF to "End", 0xC9 to "PgUp", 0xD1 to "PgDn", 0xD2 to "Insert", 0xD3 to "Del"
+    )
+
     fun dikKeyName(dik: Int): String = DIK_NAMES[dik] ?: "Key 0x${dik.toString(16).uppercase()}"
+
+    fun formatKeyChord(dik: Int, ctrl: Boolean, shift: Boolean, alt: Boolean): String {
+        val parts = ArrayList<String>(4)
+        if (ctrl) parts += "Ctrl"
+        if (shift) parts += "Shift"
+        if (alt) parts += "Alt"
+        parts += dikKeyName(dik)
+        return parts.joinToString("+")
+    }
 }
 
 /** A module's controller buttons and combos. Actions missing from the map use their defaults. */

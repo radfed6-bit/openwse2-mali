@@ -584,6 +584,7 @@ struct TouchButtonSpec {
     float custom_fill_r = 0.10F, custom_fill_g = 0.11F, custom_fill_b = 0.13F;
     float custom_rim_r = 0.74F, custom_rim_g = 0.70F, custom_rim_b = 0.64F;
     bool is_pinned = false; // Pinned extra mod button stays directly on Battle HUD (outside `mod_menu`)
+    bool is_user_custom = false; // User-created custom button from Controls Editor (persisted in `custom_buttons`)
 };
 
 class RecompInputHub {
@@ -796,6 +797,7 @@ public:
 
     void reset_layout_to_defaults() {
         const std::lock_guard<std::mutex> lock(m_);
+        last_layout_json_.clear();
         init_default_buttons();
         edit_drag_pointer_ = -1;
         edit_selected_btn_ = static_cast<std::size_t>(-1);
@@ -858,6 +860,56 @@ public:
         return std::string_view::npos;
     }
 
+    static std::size_t find_json_array_end(std::string_view json, std::size_t open) noexcept {
+        int depth = 0;
+        bool in_str = false;
+        for (std::size_t i = open; i < json.size(); ++i) {
+            const char c = json[i];
+            if (in_str) {
+                if (c == '\\') ++i;
+                else if (c == '"') in_str = false;
+            } else if (c == '"') {
+                in_str = true;
+            } else if (c == '[') {
+                ++depth;
+            } else if (c == ']' && --depth == 0) {
+                return i;
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    static float extract_json_float_field(std::string_view obj, std::string_view key, float fallback) noexcept {
+        const std::string needle = "\"" + std::string(key) + "\"";
+        std::size_t pos = obj.find(needle);
+        if (pos == std::string_view::npos) return fallback;
+        pos = obj.find(':', pos + needle.size());
+        if (pos == std::string_view::npos) return fallback;
+        ++pos;
+        while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
+        if (pos >= obj.size()) return fallback;
+        float val = fallback;
+        (void)std::sscanf(std::string(obj.substr(pos, 24U)).c_str(), "%f", &val);
+        return std::isfinite(val) ? val : fallback;
+    }
+
+    static const char* touch_scene_name(TouchScene sc) noexcept {
+        switch (sc) {
+        case TouchScene::campaign_map: return "campaign_map";
+        case TouchScene::trade: return "trade";
+        case TouchScene::party: return "party";
+        case TouchScene::battle:
+        default: return "battle";
+        }
+    }
+
+    static TouchScene touch_scene_from_name(std::string_view name) noexcept {
+        if (name == "campaign_map") return TouchScene::campaign_map;
+        if (name == "trade") return TouchScene::trade;
+        if (name == "party") return TouchScene::party;
+        return TouchScene::battle;
+    }
+
     static std::string extract_json_string_field(std::string_view obj, std::string_view key) {
         const std::string needle = "\"" + std::string(key) + "\"";
         std::size_t pos = obj.find(needle);
@@ -893,10 +945,11 @@ public:
     }
 
     // Serializes customized button coordinates/sizes/visibility, per-button metadata (label/icon/
-    // custom_icon/colors), and global touch theme to JSON (v2, backward-compatible with v1).
+    // custom_icon/colors), user-added custom buttons, and global touch theme to JSON (v3,
+    // backward-compatible with v1 and v2).
     [[nodiscard]] std::string export_layout_json() const {
         const std::lock_guard<std::mutex> lock(m_);
-        std::string out = "{\"version\":2,\"buttons\":{";
+        std::string out = "{\"version\":3,\"buttons\":{";
         bool first = true;
         char buf[128]{};
         for (const auto& b : buttons_) {
@@ -919,7 +972,9 @@ public:
             out += ":{\"label\":";
             append_json_escaped(out, b.label);
             out += ",\"icon\":";
-            append_json_escaped(out, wse::platform::touch_icon_name(b.icon));
+            append_json_escaped(out, b.icon == wse::platform::TouchIconId::none
+                                         ? std::string_view("none")
+                                         : wse::platform::touch_icon_name(b.icon));
             if (b.custom_icon) {
                 out += ",\"custom_icon\":1";
             }
@@ -931,7 +986,33 @@ public:
             }
             out.push_back('}');
         }
-        out += "},\"theme\":{\"fill\":";
+        out += "},\"custom_buttons\":[";
+        bool first_custom = true;
+        for (const auto& b : buttons_) {
+            if (!b.is_user_custom || b.id.empty() || b.dik_code == 0U) continue;
+            if (!first_custom) out.push_back(',');
+            first_custom = false;
+            out += "{\"id\":";
+            append_json_escaped(out, b.id);
+            out += ",\"label\":";
+            append_json_escaped(out, b.label);
+            out += ",\"scene\":";
+            append_json_escaped(out, touch_scene_name(b.scene));
+            out += ",\"icon\":";
+            append_json_escaped(out, b.icon == wse::platform::TouchIconId::none
+                                         ? std::string_view("none")
+                                         : wse::platform::touch_icon_name(b.icon));
+            std::snprintf(buf, sizeof(buf),
+                          ",\"dik\":%u,\"ctrl\":%d,\"shift\":%d,\"alt\":%d,\"toggle\":%d,"
+                          "\"nx\":%.4f,\"ny\":%.4f,\"size\":%.4f,\"visible\":%d",
+                          static_cast<unsigned>(b.dik_code), b.need_ctrl ? 1 : 0, b.need_shift ? 1 : 0,
+                          b.need_alt ? 1 : 0, (b.action == OverlayActionKind::key_toggle) ? 1 : 0,
+                          static_cast<double>(b.nx), static_cast<double>(b.ny),
+                          static_cast<double>(b.size_short), b.visible ? 1 : 0);
+            out += buf;
+            out.push_back('}');
+        }
+        out += "],\"theme\":{\"fill\":";
         append_json_escaped(out, rgb_to_hex(cfg_.theme.fill_r, cfg_.theme.fill_g, cfg_.theme.fill_b));
         out += ",\"rim\":";
         append_json_escaped(out, rgb_to_hex(cfg_.theme.rim_r, cfg_.theme.rim_g, cfg_.theme.rim_b));
@@ -962,6 +1043,8 @@ public:
 
     bool import_layout_json_locked(std::string_view json) {
         std::size_t applied = 0U;
+        const int layout_version =
+            extract_json_int_field(json.substr(0U, std::min<std::size_t>(json.size(), 96U)), "version", 1);
 
         auto find_button = [&](std::string_view id) -> TouchButtonSpec* {
             std::string_view mapped = id;
@@ -972,6 +1055,59 @@ public:
             }
             return nullptr;
         };
+
+        // 0. Rebuild user-created custom buttons from optional `"custom_buttons": [ { ... }, ... ]`.
+        buttons_.erase(
+            std::remove_if(buttons_.begin(), buttons_.end(),
+                           [](const TouchButtonSpec& b) { return b.is_user_custom; }),
+            buttons_.end());
+        const std::size_t cpos = json.find("\"custom_buttons\"");
+        if (cpos != std::string_view::npos) {
+            const std::size_t arr_open = json.find('[', cpos);
+            const std::size_t arr_close =
+                arr_open == std::string_view::npos ? std::string_view::npos : find_json_array_end(json, arr_open);
+            if (arr_open != std::string_view::npos && arr_close != std::string_view::npos) {
+                std::size_t pos = arr_open + 1U;
+                std::size_t custom_added = 0U;
+                constexpr std::size_t kMaxUserCustomButtons = 24U;
+                while (pos < arr_close && custom_added < kMaxUserCustomButtons) {
+                    const std::size_t obj_open = json.find('{', pos);
+                    if (obj_open == std::string_view::npos || obj_open >= arr_close) break;
+                    const std::size_t obj_close = find_json_object_end(json, obj_open);
+                    if (obj_close == std::string_view::npos || obj_close > arr_close) break;
+                    const std::string_view entry = json.substr(obj_open + 1U, obj_close - obj_open - 1U);
+                    const std::string cid = extract_json_string_field(entry, "id");
+                    const int dik = extract_json_int_field(entry, "dik", 0);
+                    if (!cid.empty() && dik > 0 && dik <= 255 && find_button(cid) == nullptr) {
+                        TouchButtonSpec cb{};
+                        cb.id = cid.substr(0U, 40U);
+                        const std::string lbl = extract_json_string_field(entry, "label");
+                        cb.label = lbl.empty() ? cb.id.substr(0U, 12U) : lbl.substr(0U, 20U);
+                        cb.scene = touch_scene_from_name(extract_json_string_field(entry, "scene"));
+                        const std::string ic = extract_json_string_field(entry, "icon");
+                        cb.icon = (ic.empty() || ic == "none") ? wse::platform::TouchIconId::none
+                                                               : wse::platform::touch_icon_from_name(ic);
+                        cb.dik_code = static_cast<std::uint8_t>(dik);
+                        cb.need_ctrl = extract_json_int_field(entry, "ctrl", 0) != 0;
+                        cb.need_shift = extract_json_int_field(entry, "shift", 0) != 0;
+                        cb.need_alt = extract_json_int_field(entry, "alt", 0) != 0;
+                        cb.action = extract_json_int_field(entry, "toggle", 0) != 0 ? OverlayActionKind::key_toggle
+                                                                                    : OverlayActionKind::key_hold;
+                        cb.nx = std::clamp(extract_json_float_field(entry, "nx", 0.50F), 0.03F, 0.97F);
+                        cb.ny = std::clamp(extract_json_float_field(entry, "ny", 0.42F), 0.04F, 0.96F);
+                        cb.size_short = std::clamp(extract_json_float_field(entry, "size", 0.095F), 0.06F, 0.24F);
+                        cb.visible = extract_json_int_field(entry, "visible", 1) != 0;
+                        cb.enabled = true;
+                        cb.is_pinned = true;
+                        cb.is_user_custom = true;
+                        buttons_.push_back(std::move(cb));
+                        ++custom_added;
+                        ++applied;
+                    }
+                    pos = obj_close + 1U;
+                }
+            }
+        }
 
         // 1. Parse `"buttons": { "id": [nx, ny, size, vis], ... }`
         const std::size_t bpos = json.find("\"buttons\"");
@@ -1048,9 +1184,19 @@ public:
                         }
                         const std::string ic = extract_json_string_field(entry, "icon");
                         if (!ic.empty()) {
-                            const auto parsed_ic = wse::platform::touch_icon_from_name(ic);
-                            if (parsed_ic != wse::platform::TouchIconId::none) {
-                                b->icon = parsed_ic;
+                            if (ic == "none" && b->is_user_custom) {
+                                b->icon = wse::platform::TouchIconId::none;
+                            } else if (layout_version < 3 && ic == "chat" &&
+                                       (b->id == "chat" || b->id == "chat_team" || b->id == "nw_officer_chat")) {
+                                // Migrate pre-v3 shared speech-bubble chat icons to distinct T / Y / O letter icons.
+                                if (b->id == "chat") b->icon = wse::platform::TouchIconId::chat_all;
+                                else if (b->id == "chat_team") b->icon = wse::platform::TouchIconId::chat_team;
+                                else b->icon = wse::platform::TouchIconId::chat_local;
+                            } else {
+                                const auto parsed_ic = wse::platform::touch_icon_from_name(ic);
+                                if (parsed_ic != wse::platform::TouchIconId::none) {
+                                    b->icon = parsed_ic;
+                                }
                             }
                         }
                         b->custom_icon = extract_json_int_field(entry, "custom_icon", 0) != 0;
@@ -1561,13 +1707,17 @@ public:
                 continue;
             }
             if (cp == '\n') {
-                sink(0x0100U, 0x0DU, 0U);  // VK_RETURN
-                sink(0x0102U, 0x0DU, 0U);
-                sink(0x0101U, 0x0DU, 0U);
+                const std::uint64_t lp_down = make_key_lparam(dik::kReturn, true, false);
+                const std::uint64_t lp_up = make_key_lparam(dik::kReturn, false, true);
+                sink(0x0100U, 0x0DU, lp_down);  // VK_RETURN
+                sink(0x0102U, 0x0DU, lp_down);
+                sink(0x0101U, 0x0DU, lp_up);
             } else if (cp == '\b') {
-                sink(0x0100U, 0x08U, 0U);  // VK_BACK
-                sink(0x0102U, 0x08U, 0U);
-                sink(0x0101U, 0x08U, 0U);
+                const std::uint64_t lp_down = make_key_lparam(dik::kBackspace, true, false);
+                const std::uint64_t lp_up = make_key_lparam(dik::kBackspace, false, true);
+                sink(0x0100U, 0x08U, lp_down);  // VK_BACK
+                sink(0x0102U, 0x08U, lp_down);
+                sink(0x0101U, 0x08U, lp_up);
             } else if (cp <= 0xFFFFU) {
                 sink(0x0102U, cp, 1U);  // WM_CHAR
             }
@@ -2313,7 +2463,9 @@ public:
                 wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
                                                ic_r, ic_g, ic_b, icon_a);
             } else if (centered_keycap) {
-                const float ch = std::clamp(br * 0.78F, 12.0F, 22.0F);
+                const float max_w = br * 1.55F;
+                const float char_fit = max_w / (static_cast<float>(std::max<std::size_t>(1U, btn.label.size())) * 0.72F);
+                const float ch = std::clamp(std::min(br * 0.78F, char_fit), 9.0F, 22.0F);
                 wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx + 1.0F, by + 1.2F, ch,
                                                 0.03F, 0.03F, 0.04F, icon_a * 0.55F);
                 wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, by, ch,
@@ -2496,6 +2648,9 @@ private:
         if (b.is_extra) {
             return scene_ == TouchScene::battle && (b.is_pinned || mods_expanded_ || edit_mode_);
         }
+        if (b.is_user_custom) {
+            return b.any_scene || b.scene == scene_;
+        }
         if (b.scene != scene_) {
             return false;
         }
@@ -2537,7 +2692,7 @@ private:
             if (b.id == "orders" || b.id == "orders_more") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kHasTroops, true);
             }
-            if (b.id == "chat" || b.id == "chat_team") {
+            if (b.id == "chat" || b.id == "chat_team" || b.id == "chat_local") {
                 return battle_ctx_.test_or_default(BattleContextFlags::kMultiplayer, false);
             }
         }
@@ -3265,8 +3420,8 @@ private:
     void activate_button_down_locked(TouchButtonSpec& b, std::string& out_ui_action) {
         switch (b.action) {
         case OverlayActionKind::key_hold:
-            set_key_locked(b.dik_code, true);
             recompute_modifiers_locked();
+            set_key_locked(b.dik_code, true);
             break;
         case OverlayActionKind::key_toggle:
             b.latched = !b.latched;
@@ -4485,8 +4640,9 @@ private:
         add({"orders_more", "More", TouchScene::battle, Icon::orders_more, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.325F, 0.095F, 0.088F, false});
         // Holdable TAB button to view the Battle Map / retreat overview.
         add({"battle_tab", "Tab", TouchScene::battle, Icon::tactical_map, OverlayActionKind::key_hold, dik::kTab, 0, false, false, 0.945F, 0.095F, 0.092F});
-        add({"chat", "Chat", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
-        add({"chat_team", "Team", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
+        add({"chat", "Chat", TouchScene::battle, Icon::chat_all, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
+        add({"chat_team", "Team", TouchScene::battle, Icon::chat_team, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
+        add({"chat_local", "Local", TouchScene::battle, Icon::chat_local, OverlayActionKind::key_hold, dik::kO, 0, false, false, 0.461F, 0.095F, 0.088F});
 
         // Orders F1-F6 command sub-pad + compact 1..9, 0 division / custom-menu keycap strip
         // (covers Native & NW Commander Battle orders AND acts as a universal fallback keypad

@@ -63,7 +63,7 @@ object TouchIconCatalog {
         BuiltinTouchIcon("left", R.string.icon_left, TouchIconCategory.CORE),
         BuiltinTouchIcon("right", R.string.icon_right, TouchIconCategory.CORE),
         BuiltinTouchIcon("select", R.string.icon_select, TouchIconCategory.CORE),
-        // Campaign Map, Party, Trade & UI (11)
+        // Campaign Map, Party, Trade & UI (14)
         BuiltinTouchIcon("map_look", R.string.icon_map_look, TouchIconCategory.MAP_UI),
         BuiltinTouchIcon("fast_travel", R.string.icon_fast_travel, TouchIconCategory.MAP_UI),
         BuiltinTouchIcon("map_home", R.string.icon_map_home, TouchIconCategory.MAP_UI),
@@ -75,6 +75,9 @@ object TouchIconCatalog {
         BuiltinTouchIcon("cancel", R.string.icon_cancel, TouchIconCategory.MAP_UI),
         BuiltinTouchIcon("keyboard", R.string.icon_keyboard, TouchIconCategory.MAP_UI),
         BuiltinTouchIcon("chat", R.string.icon_chat, TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("chat_all", R.string.icon_chat_all, TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("chat_team", R.string.icon_chat_team, TouchIconCategory.MAP_UI),
+        BuiltinTouchIcon("chat_local", R.string.icon_chat_local, TouchIconCategory.MAP_UI),
         // Mod-specific & General RPG (33)
         BuiltinTouchIcon("spell", R.string.icon_spell, TouchIconCategory.MODS_RPG),
         BuiltinTouchIcon("blessing", R.string.icon_blessing, TouchIconCategory.MODS_RPG),
@@ -570,6 +573,18 @@ fun DrawScope.drawTouchIcon(
             p.dot(-0.28f, -0.10f, 0.09f)
             p.dot(0f, -0.10f, 0.09f)
             p.dot(0.28f, -0.10f, 0.09f)
+        }
+        "chat_all" -> {
+            p.capLine(-0.50f, -0.52f, 0.50f, -0.52f, 1.45f)
+            p.capLine(0f, -0.52f, 0f, 0.56f, 1.45f)
+        }
+        "chat_team" -> {
+            p.capLine(-0.46f, -0.54f, 0f, 0.02f, 1.45f)
+            p.capLine(0.46f, -0.54f, 0f, 0.02f, 1.45f)
+            p.capLine(0f, 0.02f, 0f, 0.56f, 1.45f)
+        }
+        "chat_local" -> {
+            p.ring(0f, 0f, 0.50f, 1.45f)
         }
         "spell" -> {
             p.tri(0f, -0.78f, -0.18f, 0f, 0.18f, 0f)

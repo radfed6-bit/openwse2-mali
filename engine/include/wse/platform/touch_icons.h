@@ -60,7 +60,10 @@ enum class TouchIconId : std::uint8_t {
     ten_badge,       // Move 10 (Shift)
     cancel_x,        // Cancel / Close / Back
     keyboard,        // Soft keyboard
-    chat_bubble,     // Multiplayer chat
+    chat_bubble,     // Multiplayer chat (speech bubble)
+    chat_all,        // Global chat (T)
+    chat_team,       // Team chat (Y)
+    chat_local,      // Local chat (O)
     // Mod-specific simplistic icons (Warband total conversions & OSP kits)
     spell_spark,     // Arcane spells (Phantasy Calradia, Warsword Conquest)
     sun_blessing,    // Divine blessings / Faith (Phantasy Calradia)
@@ -157,6 +160,9 @@ enum class TouchIconId : std::uint8_t {
     case TouchIconId::cancel_x: return "cancel";
     case TouchIconId::keyboard: return "keyboard";
     case TouchIconId::chat_bubble: return "chat";
+    case TouchIconId::chat_all: return "chat_all";
+    case TouchIconId::chat_team: return "chat_team";
+    case TouchIconId::chat_local: return "chat_local";
     case TouchIconId::spell_spark: return "spell";
     case TouchIconId::sun_blessing: return "blessing";
     case TouchIconId::horse_whistle: return "whistle";
@@ -781,6 +787,21 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.dot(-0.28F, -0.10F, 0.09F);
         p.dot(0.0F, -0.10F, 0.09F);
         p.dot(0.28F, -0.10F, 0.09F);
+        break;
+    case TouchIconId::chat_all:
+        // Crisp geometric bold letter T (Global chat).
+        p.cap_line(-0.50F, -0.52F, 0.50F, -0.52F, 1.45F);
+        p.cap_line(0.0F, -0.52F, 0.0F, 0.56F, 1.45F);
+        break;
+    case TouchIconId::chat_team:
+        // Crisp geometric bold letter Y (Team chat).
+        p.cap_line(-0.46F, -0.54F, 0.0F, 0.02F, 1.45F);
+        p.cap_line(0.46F, -0.54F, 0.0F, 0.02F, 1.45F);
+        p.cap_line(0.0F, 0.02F, 0.0F, 0.56F, 1.45F);
+        break;
+    case TouchIconId::chat_local:
+        // Crisp geometric bold letter O (Local chat).
+        p.ring(0.0F, 0.0F, 0.50F, 1.45F);
         break;
     // ---- Mod-specific & Napoleonic Wars icons ----
     case TouchIconId::spell_spark:

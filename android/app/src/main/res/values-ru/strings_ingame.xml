@@ -59,8 +59,11 @@
     <string name="kbd_mode_live">Напрямую</string>
     <string name="kbd_mode_draft">Черновик</string>
     <string name="kbd_hint_live">Передача нажатий в реальном времени…</string>
+    <string name="kbd_hint_simple">Введите текст…</string>
     <string name="kbd_hint_draft">Введите текст и нажмите Enter…</string>
     <string name="kbd_enter">↵ Enter</string>
+    <string name="kbd_send">↵</string>
+    <string name="kbd_pc_keys">ПК</string>
 
     <string name="overlay_force_cursor_mode">Скрыть кнопки боя (режим нажатий)</string>
     <string name="overlay_force_cursor_mode_sub">Обычные нажатия для кликов по меню модов</string>

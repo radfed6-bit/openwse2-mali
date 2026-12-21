@@ -97,6 +97,25 @@
     <string name="controls_inspector_border_color">Border color</string>
     <string name="controls_inspector_follow_theme">Follow global theme</string>
 
+    <string name="controls_add_button">+ Add button</string>
+    <string name="controls_custom_buttons_count">Custom buttons: %1$d</string>
+    <string name="controls_canvas_tip">Drag to move · Tap a button to edit</string>
+    <string name="controls_add_dialog_title">Add custom button</string>
+    <string name="controls_add_dialog_confirm">Add</string>
+    <string name="controls_custom_key_label">PC key</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_special">Nav &amp; Misc</string>
+    <string name="controls_custom_modifiers">Modifiers</string>
+    <string name="controls_custom_press_mode">Press behavior</string>
+    <string name="controls_custom_mode_hold">Hold</string>
+    <string name="controls_custom_mode_toggle">Toggle</string>
+    <string name="controls_custom_icon_text">Text on button</string>
+    <string name="controls_custom_key_summary">Bound key: %1$s · %2$s</string>
+    <string name="controls_custom_change_key">Change key</string>
+    <string name="controls_custom_delete_button">Delete button</string>
+
     <string name="icon_cat_all">All</string>
     <string name="icon_cat_core">Core</string>
     <string name="icon_cat_map_ui">Map &amp; UI</string>
@@ -137,6 +156,9 @@
     <string name="icon_cancel">Cancel X</string>
     <string name="icon_keyboard">Keyboard</string>
     <string name="icon_chat">Chat</string>
+    <string name="icon_chat_all">Chat (T)</string>
+    <string name="icon_chat_team">Team (Y)</string>
+    <string name="icon_chat_local">Local (O)</string>
     <string name="icon_spell">Spell</string>
     <string name="icon_blessing">Blessing</string>
     <string name="icon_whistle">Whistle</string>

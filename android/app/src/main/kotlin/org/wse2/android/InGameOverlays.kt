@@ -28,7 +28,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -901,8 +904,113 @@ internal class QuickOptionsOverlay(
 }
 
 /**
- * Neon-inspired IME-docked floating keyboard bar + PC key rail.
- * Sits directly above the system keyboard so WSE2's top console & center dialogs stay unobstructed.
+ * Custom EditText with an InputConnectionWrapper + zero-width sentinel strategy so Android
+ * system keyboards (Samsung Keyboard, Gboard, Yandex, SwiftKey) deliver reliable single-tap and
+ * hold-to-repeat Backspace even when deleting pre-existing text inside Warband's text boxes,
+ * without double-deleting or breaking Cyrillic/English IME composition.
+ */
+private class GameImeEditText(
+    context: Context,
+    private val isLiveMode: () -> Boolean,
+    private val sentinelChar: Char,
+    private val getBackspaceCount: () -> Int,
+    private val onUnbufferedBackspace: (count: Int) -> Unit,
+    private val onCommitEnter: () -> Unit
+) : EditText(context) {
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (!isLiveMode()) return
+        val ed = text ?: return
+        if (ed.isNotEmpty() && ed[0] == sentinelChar && selStart == 0 && selEnd == 0) {
+            setSelection(1)
+        }
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        return object : InputConnectionWrapper(base, true) {
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (!isLiveMode() || beforeLength <= 0) {
+                    return super.deleteSurroundingText(beforeLength, afterLength)
+                }
+                val beforeDeletes = getBackspaceCount()
+                val handled = super.deleteSurroundingText(beforeLength, afterLength)
+                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                val remaining = (beforeLength - emitted).coerceAtLeast(0)
+                if (remaining > 0) {
+                    onUnbufferedBackspace(remaining)
+                    return true
+                }
+                return handled
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                if (!isLiveMode() || beforeLength <= 0) {
+                    return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                }
+                val beforeDeletes = getBackspaceCount()
+                val handled = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                val remaining = (beforeLength - emitted).coerceAtLeast(0)
+                if (remaining > 0) {
+                    onUnbufferedBackspace(remaining)
+                    return true
+                }
+                return handled
+            }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (isLiveMode()) {
+                    if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+                        if (event.action == KeyEvent.ACTION_DOWN) {
+                            val beforeDeletes = getBackspaceCount()
+                            val handled = super.sendKeyEvent(event)
+                            val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                            if (emitted == 0) {
+                                onUnbufferedBackspace(1)
+                            }
+                            return handled || true
+                        }
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            return true
+                        }
+                    } else if (event.action == KeyEvent.ACTION_DOWN &&
+                        (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                    ) {
+                        onCommitEnter()
+                        return true
+                    }
+                }
+                return super.sendKeyEvent(event)
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isLiveMode() && event.action == KeyEvent.ACTION_DOWN) {
+            if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+                val beforeDeletes = getBackspaceCount()
+                val handled = super.dispatchKeyEvent(event)
+                val emitted = (getBackspaceCount() - beforeDeletes).coerceAtLeast(0)
+                if (emitted == 0) {
+                    onUnbufferedBackspace(1)
+                }
+                return handled || true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                onCommitEnter()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+/**
+ * Streamlined IME-docked floating input bar.
+ * Shows a single compact typing row by default (maximizing visible game screen over the soft
+ * keyboard) with native system Backspace support and an optional collapsible PC keys drawer.
  */
 internal class InGameKeyboardOverlay(
     private val activity: Activity,
@@ -911,25 +1019,34 @@ internal class InGameKeyboardOverlay(
     private val onKeyPulse: (dik: Int, vk: Int, ctrl: Boolean, alt: Boolean) -> Unit,
     private val onDismissed: () -> Unit
 ) {
+    companion object {
+        private const val SENTINEL_CHAR = '\u200B'
+        private const val SENTINEL_STR = "\u200B"
+    }
+
     private val s = InGameStyle(activity)
     private val handler = Handler(Looper.getMainLooper())
     private var rootView: FrameLayout? = null
     private var editText: EditText? = null
     private var globalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private var liveMode = true
+    private var pcKeysExpanded = false
     private var stickyCtrl = false
     private var stickyAlt = false
     private var ignoreWatcher = false
-    private var lastLiveText = ""
+    private var lastLiveVisible = ""
+    private var watcherDeleteCounter = 0
 
     val isShowing: Boolean get() = rootView != null
 
     fun show() {
         if (rootView != null) return
         liveMode = true
+        pcKeysExpanded = false
         stickyCtrl = false
         stickyAlt = false
-        lastLiveText = ""
+        lastLiveVisible = ""
+        watcherDeleteCounter = 0
 
         val overlay = FrameLayout(activity).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -943,11 +1060,11 @@ internal class InGameKeyboardOverlay(
                 setColor(s.bgCard)
                 setStroke(s.dp(1), s.border)
             }
-            setPadding(s.dp(10), s.dp(6), s.dp(10), s.dp(6))
+            setPadding(s.dp(8), s.dp(6), s.dp(8), s.dp(6))
             isClickable = true
         }
 
-        // Optional inline F1-F12 row (toggled from key rail)
+        // Collapsible F1-F12 row (hidden until user opens PC keys -> F1-12)
         val fnRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
@@ -968,16 +1085,42 @@ internal class InGameKeyboardOverlay(
         }
         dock.addView(fnRow)
 
-        // Row 1: Compact PC Key Rail
+        // Collapsible PC Keys & Utilities Drawer (hidden by default to keep the input bar sleek)
         val rail = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, s.dp(6))
         }
+        val railScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(rail)
+        }
+
         lateinit var ctrlBtn: TextView
         lateinit var altBtn: TextView
+        lateinit var modeBtn: TextView
+        lateinit var pcToggleBtn: TextView
+        lateinit var hintView: TextView
+        lateinit var input: GameImeEditText
 
-        fun refreshModifiers() {
+        fun updateHintVisibility() {
+            val raw = input.text?.toString().orEmpty()
+            val visible = if (liveMode) raw.replace(SENTINEL_STR, "") else raw
+            hintView.text = activity.getString(if (liveMode) R.string.kbd_hint_simple else R.string.kbd_hint_draft)
+            hintView.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        fun resetLiveBuffer() {
+            ignoreWatcher = true
+            input.setText(SENTINEL_STR)
+            input.setSelection(1)
+            lastLiveVisible = ""
+            ignoreWatcher = false
+            updateHintVisibility()
+        }
+
+        fun refreshToggles() {
             ctrlBtn.setTextColor(if (stickyCtrl) s.goldText else s.textPrimary)
             ctrlBtn.background = s.rounded(
                 if (stickyCtrl) s.bgGoldTint else s.bgChip, 8, if (stickyCtrl) s.gold else s.border
@@ -986,6 +1129,33 @@ internal class InGameKeyboardOverlay(
             altBtn.background = s.rounded(
                 if (stickyAlt) s.bgGoldTint else s.bgChip, 8, if (stickyAlt) s.gold else s.border
             )
+            modeBtn.text = activity.getString(if (liveMode) R.string.kbd_mode_live else R.string.kbd_mode_draft)
+            modeBtn.setTextColor(if (!liveMode) s.goldText else s.textPrimary)
+            modeBtn.background = s.rounded(
+                if (!liveMode) s.bgGoldTint else s.bgChip, 8, if (!liveMode) s.gold else s.border
+            )
+            val pcActive = pcKeysExpanded || stickyCtrl || stickyAlt || !liveMode
+            pcToggleBtn.setTextColor(if (pcActive) s.goldText else s.textPrimary)
+            pcToggleBtn.background = s.rounded(
+                if (pcActive) s.bgGoldTint else s.bgChip, 10, if (pcActive) s.gold else s.border
+            )
+        }
+
+        fun commitEnter() {
+            if (liveMode) {
+                onText("\n")
+                resetLiveBuffer()
+            } else {
+                val txt = input.text?.toString().orEmpty().replace(SENTINEL_STR, "")
+                if (txt.isNotEmpty()) {
+                    onText(txt)
+                }
+                onText("\n")
+                ignoreWatcher = true
+                input.setText("")
+                ignoreWatcher = false
+                updateHintVisibility()
+            }
         }
 
         fun addRailKey(label: String, onTap: () -> Unit): TextView {
@@ -999,24 +1169,6 @@ internal class InGameKeyboardOverlay(
             return tv
         }
 
-        addRailKey("Esc") { sendKey(0x01, 0x1B) }
-        addRailKey("Tab") { sendKey(0x0F, 0x09) }
-        addRailKey("~") { sendKey(0x29, 0xC0) }
-        addRailKey("↑") { sendKey(0xC8, 0x26) }
-        addRailKey("↓") { sendKey(0xD0, 0x28) }
-        addRailKey("←") { sendKey(0xCB, 0x25) }
-        addRailKey("→") { sendKey(0xCD, 0x27) }
-        ctrlBtn = addRailKey("Ctrl") {
-            stickyCtrl = !stickyCtrl
-            refreshModifiers()
-        }
-        altBtn = addRailKey("Alt") {
-            stickyAlt = !stickyAlt
-            refreshModifiers()
-        }
-        addRailKey("F1-12") {
-            fnRow.visibility = if (fnRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
         addRailKey(activity.getString(R.string.kbd_paste)) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
@@ -1024,84 +1176,142 @@ internal class InGameKeyboardOverlay(
                 if (liveMode) {
                     onText(clip)
                 } else {
-                    editText?.append(clip)
+                    input.append(clip)
+                    updateHintVisibility()
                 }
             }
         }
-        val railScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(rail)
+        modeBtn = addRailKey(activity.getString(R.string.kbd_mode_live)) {
+            liveMode = !liveMode
+            if (liveMode) {
+                resetLiveBuffer()
+            } else {
+                val currentVisible = input.text?.toString().orEmpty().replace(SENTINEL_STR, "")
+                ignoreWatcher = true
+                input.setText(currentVisible)
+                input.setSelection(currentVisible.length)
+                lastLiveVisible = ""
+                ignoreWatcher = false
+                updateHintVisibility()
+            }
+            refreshToggles()
+        }
+        addRailKey("Esc") { sendKey(0x01, 0x1B); refreshToggles() }
+        addRailKey("Tab") { sendKey(0x0F, 0x09); refreshToggles() }
+        addRailKey("~") { sendKey(0x29, 0xC0); refreshToggles() }
+        addRailKey("↑") { sendKey(0xC8, 0x26); refreshToggles() }
+        addRailKey("↓") { sendKey(0xD0, 0x28); refreshToggles() }
+        addRailKey("←") { sendKey(0xCB, 0x25); refreshToggles() }
+        addRailKey("→") { sendKey(0xCD, 0x27); refreshToggles() }
+        ctrlBtn = addRailKey("Ctrl") {
+            stickyCtrl = !stickyCtrl
+            refreshToggles()
+        }
+        altBtn = addRailKey("Alt") {
+            stickyAlt = !stickyAlt
+            refreshToggles()
+        }
+        addRailKey("F1-12") {
+            fnRow.visibility = if (fnRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
         dock.addView(railScroll)
 
-        // Row 2: Live/Draft toggle + Input + Hold-to-repeat Backspace + Enter + Close
+        // Single clean primary row: [Input field] [PC] [↵] [✕]
         val inputRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        lateinit var modeBtn: TextView
-        val input = EditText(activity).apply {
+        input = GameImeEditText(
+            context = activity,
+            isLiveMode = { liveMode },
+            sentinelChar = SENTINEL_CHAR,
+            getBackspaceCount = { watcherDeleteCounter },
+            onUnbufferedBackspace = { count ->
+                watcherDeleteCounter += count
+                repeat(count) { onText("\b") }
+            },
+            onCommitEnter = { commitEnter() }
+        ).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_ACTION_SEND
-            hint = activity.getString(R.string.kbd_hint_live)
-            setHintTextColor(s.textMuted)
             setTextColor(s.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = s.manrope
             isSingleLine = true
-            background = s.rounded(s.bgSurface, 10, s.border)
+            background = null
             setPadding(s.dp(12), s.dp(8), s.dp(12), s.dp(8))
         }
         editText = input
 
-        modeBtn = s.pillButton(activity.getString(R.string.kbd_mode_live), sp = 11.5f, padH = 10, padV = 8) {
-            liveMode = !liveMode
-            modeBtn.text = activity.getString(if (liveMode) R.string.kbd_mode_live else R.string.kbd_mode_draft)
-            modeBtn.setTextColor(if (liveMode) s.goldText else s.textPrimary)
-            modeBtn.background = s.rounded(
-                if (liveMode) s.bgGoldTint else s.bgChip, 10, if (liveMode) s.gold else s.border
+        hintView = TextView(activity).apply {
+            text = activity.getString(R.string.kbd_hint_simple)
+            setTextColor(s.textMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = s.manrope
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(s.dp(12), s.dp(8), s.dp(12), s.dp(8))
+            isClickable = false
+            isFocusable = false
+        }
+
+        val inputBox = FrameLayout(activity).apply {
+            background = s.rounded(s.bgSurface, 10, s.border)
+            addView(
+                hintView,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             )
-            input.hint = activity.getString(if (liveMode) R.string.kbd_hint_live else R.string.kbd_hint_draft)
-            if (liveMode) {
-                ignoreWatcher = true
-                input.setText("")
-                lastLiveText = ""
-                ignoreWatcher = false
-            }
-        }.apply {
-            setTextColor(s.goldText)
-            background = s.rounded(s.bgGoldTint, 10, s.gold)
+            addView(
+                input,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+            )
         }
 
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(cs: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(cs: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(ed: Editable?) {
-                if (ignoreWatcher || !liveMode) return
-                val cur = ed?.toString().orEmpty()
-                // Find longest common prefix with lastLiveText to diff live edits cleanly.
+                if (ignoreWatcher) return
+                if (!liveMode) {
+                    updateHintVisibility()
+                    return
+                }
+                val raw = ed?.toString().orEmpty()
+                if (raw.isEmpty()) {
+                    // The invisible sentinel itself was deleted via system keyboard Backspace.
+                    val deleted = lastLiveVisible.length + 1
+                    watcherDeleteCounter += deleted
+                    repeat(deleted) { onText("\b") }
+                    resetLiveBuffer()
+                    return
+                }
+                val curVisible = raw.replace(SENTINEL_STR, "")
                 var common = 0
-                val maxCommon = min(cur.length, lastLiveText.length)
-                while (common < maxCommon && cur[common] == lastLiveText[common]) {
+                val maxCommon = min(curVisible.length, lastLiveVisible.length)
+                while (common < maxCommon && curVisible[common] == lastLiveVisible[common]) {
                     ++common
                 }
-                val deleted = lastLiveText.length - common
-                val added = cur.substring(common)
-                repeat(deleted) { onText("\b") }
+                val deleted = lastLiveVisible.length - common
+                val added = curVisible.substring(common)
+                if (deleted > 0) {
+                    watcherDeleteCounter += deleted
+                    repeat(deleted) { onText("\b") }
+                }
                 if (added.isNotEmpty()) {
                     if (stickyCtrl || stickyAlt) {
-                        // The modifier applies to the first character; the rest of a multi-character
-                        // commit goes on as text.
                         val ch = added.first().uppercaseChar()
                         val dik = asciiToDik(ch)
                         val vk = ch.code
                         if (dik != 0) {
                             sendKey(dik, vk)
-                            refreshModifiers()
+                            refreshToggles()
                             if (added.length > 1) onText(added.substring(1))
+                            resetLiveBuffer()
+                            return
                         } else {
                             onText(added)
                         }
@@ -1109,33 +1319,15 @@ internal class InGameKeyboardOverlay(
                         onText(added)
                     }
                 }
-                lastLiveText = cur
-                // Keep live field short so IME state stays responsive.
-                if (cur.length > 48) {
-                    ignoreWatcher = true
-                    input.setText("")
-                    lastLiveText = ""
-                    ignoreWatcher = false
+                lastLiveVisible = curVisible
+                val composingStart = if (ed != null) BaseInputConnection.getComposingSpanStart(ed) else -1
+                if (curVisible.length > 96 && composingStart < 0) {
+                    resetLiveBuffer()
+                    return
                 }
+                updateHintVisibility()
             }
         })
-
-        fun commitEnter() {
-            if (liveMode) {
-                onText("\n")
-                ignoreWatcher = true
-                input.setText("")
-                lastLiveText = ""
-                ignoreWatcher = false
-            } else {
-                val txt = input.text?.toString().orEmpty()
-                if (txt.isNotEmpty()) {
-                    onText(txt)
-                }
-                onText("\n")
-                input.setText("")
-            }
-        }
 
         input.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_SEND ||
@@ -1149,45 +1341,22 @@ internal class InGameKeyboardOverlay(
             }
         }
 
-        // Hold-to-repeat Backspace button (never closes the bar!)
-        val bsRepeat = object : Runnable {
-            override fun run() {
-                onText("\b")
-                handler.postDelayed(this, 65L)
-            }
-        }
-        val bsBtn = s.pillButton("⌫", sp = 14f, padH = 12, padV = 7) {}.apply {
-            setOnTouchListener { v, ev ->
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.isPressed = true
-                        onText("\b")
-                        handler.removeCallbacks(bsRepeat)
-                        handler.postDelayed(bsRepeat, 320L)
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.isPressed = false
-                        handler.removeCallbacks(bsRepeat)
-                        true
-                    }
-                    else -> false
-                }
-            }
+        pcToggleBtn = s.pillButton(activity.getString(R.string.kbd_pc_keys), sp = 11.5f, padH = 10, padV = 8) {
+            pcKeysExpanded = !pcKeysExpanded
+            railScroll.visibility = if (pcKeysExpanded) View.VISIBLE else View.GONE
+            if (!pcKeysExpanded) fnRow.visibility = View.GONE
+            refreshToggles()
         }
 
-        val enterBtn = s.pillButton(activity.getString(R.string.kbd_enter), primary = true, sp = 12f, padH = 12, padV = 8) {
+        val enterBtn = s.pillButton(activity.getString(R.string.kbd_send), primary = true, sp = 14f, padH = 14, padV = 7) {
             commitEnter()
         }
         val closeBtn = s.pillButton("✕", sp = 13f, padH = 10, padV = 8) { dismiss() }
 
-        inputRow.addView(modeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        inputRow.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = s.dp(6)
         })
-        inputRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = s.dp(6)
-        })
-        inputRow.addView(bsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        inputRow.addView(pcToggleBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = s.dp(6)
         })
         inputRow.addView(enterBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -1195,6 +1364,9 @@ internal class InGameKeyboardOverlay(
         })
         inputRow.addView(closeBtn)
         dock.addView(inputRow)
+
+        resetLiveBuffer()
+        refreshToggles()
 
         val dockLp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,

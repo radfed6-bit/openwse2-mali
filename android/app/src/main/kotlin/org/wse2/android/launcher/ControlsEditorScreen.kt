@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -83,6 +85,7 @@ import org.wse2.android.launcher.theme.LocalWseColors
 import org.wse2.android.launcher.theme.wseBackdrop
 import org.wse2.android.launcher.ui.WseCategoryStrip
 import org.wse2.android.launcher.ui.WseCategoryTab
+import org.wse2.android.launcher.ui.WseContentDialog
 import org.wse2.android.launcher.ui.WseDialog
 import org.wse2.android.launcher.ui.WseDialogAction
 import org.wse2.android.launcher.ui.WsePrimaryButton
@@ -108,11 +111,20 @@ enum class ControlsInputTab(@StringRes val labelRes: Int) {
     KEYBOARD(R.string.controls_tab_keyboard)
 }
 
-enum class EditorScene(@StringRes val labelRes: Int) {
-    BATTLE(R.string.controls_scene_battle),
-    CAMPAIGN_MAP(R.string.controls_scene_world_map),
-    TRADE(R.string.controls_scene_inventory),
-    PARTY(R.string.controls_scene_party)
+enum class EditorScene(@StringRes val labelRes: Int, val jsonKey: String) {
+    BATTLE(R.string.controls_scene_battle, "battle"),
+    CAMPAIGN_MAP(R.string.controls_scene_world_map, "campaign_map"),
+    TRADE(R.string.controls_scene_inventory, "trade"),
+    PARTY(R.string.controls_scene_party, "party");
+
+    companion object {
+        fun fromJsonKey(key: String): EditorScene = when (key) {
+            "campaign_map" -> CAMPAIGN_MAP
+            "trade" -> TRADE
+            "party" -> PARTY
+            else -> BATTLE
+        }
+    }
 }
 
 data class EditableTouchButton(
@@ -128,7 +140,13 @@ data class EditableTouchButton(
     val visible: Boolean = true,
     val customIcon: Boolean = false,
     val customFillHex: String? = null,
-    val customRimHex: String? = null
+    val customRimHex: String? = null,
+    val isUserCustom: Boolean = false,
+    val dikCode: Int = 0,
+    val needCtrl: Boolean = false,
+    val needShift: Boolean = false,
+    val needAlt: Boolean = false,
+    val toggleMode: Boolean = false
 )
 
 data class TouchThemeSpec(
@@ -226,12 +244,13 @@ object ControlsEditorCodec {
                 if (isNw) 0.100f else 0.094f,
                 isNw
             ),
-            EditableTouchButton("drop", "Drop", "Drop", EditorScene.BATTLE, "drop", "drop", 0.530f, 0.800f, 0.088f, false)
+            EditableTouchButton("drop", "Drop", "Drop", EditorScene.BATTLE, "drop", "drop", 0.530f, 0.800f, 0.088f, false),
+            EditableTouchButton("chat", "Chat", "Chat", EditorScene.BATTLE, "chat_all", "chat_all", 0.315f, 0.095f, 0.088f, true),
+            EditableTouchButton("chat_team", "Team", "Team", EditorScene.BATTLE, "chat_team", "chat_team", 0.388f, 0.095f, 0.088f, true),
+            EditableTouchButton("chat_local", "Local", "Local", EditorScene.BATTLE, "chat_local", "chat_local", 0.461f, 0.095f, 0.088f, true)
         )
         if (isNw) {
             out += EditableTouchButton("mod_menu", "NW", "NW", EditorScene.BATTLE, "volley", "volley", 0.246f, 0.095f, 0.090f, true)
-            out += EditableTouchButton("chat", "Chat", "Chat", EditorScene.BATTLE, "chat", "chat", 0.315f, 0.095f, 0.088f, true)
-            out += EditableTouchButton("chat_team", "Team", "Team", EditorScene.BATTLE, "chat", "chat", 0.388f, 0.095f, 0.088f, true)
             if (detectedModCatalog.items.isNotEmpty()) {
                 detectedModCatalog.items.forEachIndexed { idx, item ->
                     val defNx = item.defaultNx ?: if (idx < 5) (0.045f + idx * 0.068f) else (0.560f + (idx - 5) * 0.068f)
@@ -246,7 +265,7 @@ object ControlsEditorCodec {
                     EditableTouchButton("nw_action_v", "Salute", "Salute", EditorScene.BATTLE, "crown", "crown", 0.155f, 0.285f, 0.088f, true),
                     EditableTouchButton("nw_surrender", "Surrender", "Surrender", EditorScene.BATTLE, "flag", "flag", 0.235f, 0.285f, 0.088f, true),
                     EditableTouchButton("nw_volley_orders", "Volley", "Volley", EditorScene.BATTLE, "volley", "volley", 0.315f, 0.285f, 0.088f, true),
-                    EditableTouchButton("nw_officer_chat", "Officer", "Officer", EditorScene.BATTLE, "chat", "chat", 0.395f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_officer_chat", "Officer", "Officer", EditorScene.BATTLE, "chat_local", "chat_local", 0.395f, 0.285f, 0.088f, true),
                     EditableTouchButton("nw_action_b", "Action B", "Action B", EditorScene.BATTLE, "scroll", "scroll", 0.475f, 0.285f, 0.088f, true),
                     EditableTouchButton("nw_aim_up", "Aim Up", "Aim Up", EditorScene.BATTLE, "up", "up", 0.750f, 0.150f, 0.088f, true),
                     EditableTouchButton("nw_aim_down", "Aim Down", "Aim Down", EditorScene.BATTLE, "down", "down", 0.750f, 0.350f, 0.088f, true),
@@ -277,6 +296,39 @@ object ControlsEditorCodec {
         return out
     }
 
+    const val MAX_USER_CUSTOM_BUTTONS = 24
+
+    fun nextCustomButtonId(existing: List<EditableTouchButton>): String {
+        val used = existing.mapTo(HashSet()) { it.id }
+        var n = 1
+        while (used.contains("user_btn_$n")) ++n
+        return "user_btn_$n"
+    }
+
+    fun findFreeSpot(sceneButtons: List<EditableTouchButton>): Pair<Float, Float> {
+        val candidates = listOf(
+            0.50f to 0.42f, 0.38f to 0.42f, 0.62f to 0.42f,
+            0.50f to 0.28f, 0.38f to 0.28f, 0.62f to 0.28f,
+            0.50f to 0.56f, 0.38f to 0.56f, 0.62f to 0.56f,
+            0.26f to 0.42f, 0.74f to 0.42f, 0.50f to 0.70f
+        )
+        var best = candidates.first()
+        var bestClearance = -1f
+        for ((cx, cy) in candidates) {
+            var minDist = Float.MAX_VALUE
+            for (b in sceneButtons) {
+                val d = hypot(cx - b.nx, (cy - b.ny) * 0.6f)
+                if (d < minDist) minDist = d
+            }
+            if (minDist >= 0.11f) return cx to cy
+            if (minDist > bestClearance) {
+                bestClearance = minDist
+                best = cx to cy
+            }
+        }
+        return best
+    }
+
     fun parseLayout(
         rawJson: String?,
         moduleName: String = "",
@@ -287,6 +339,7 @@ object ControlsEditorCodec {
         if (rawJson.isNullOrBlank()) return base to theme
         return try {
             val root = JSONObject(rawJson)
+            val layoutVersion = root.optInt("version", 1)
             val buttonsObj = root.optJSONObject("buttons")
             val metaObj = root.optJSONObject("meta")
             for (i in base.indices) {
@@ -305,13 +358,71 @@ object ControlsEditorCodec {
                 val m = metaObj?.optJSONObject(b.id)
                 if (m != null) {
                     val lbl = m.optString("label", "").trim().ifEmpty { cur.label }
-                    val ic = m.optString("icon", "").trim().ifEmpty { cur.icon }
+                    val rawIc = m.optString("icon", "").trim()
+                    val ic = when {
+                        rawIc.isEmpty() -> cur.icon
+                        layoutVersion < 3 && rawIc == "chat" && b.id == "chat" -> "chat_all"
+                        layoutVersion < 3 && rawIc == "chat" && b.id == "chat_team" -> "chat_team"
+                        layoutVersion < 3 && rawIc == "chat" && b.id == "nw_officer_chat" -> "chat_local"
+                        else -> rawIc
+                    }
                     val custIc = m.optInt("custom_icon", 0) != 0
                     val fill = m.optString("fill", "").trim().takeIf { it.startsWith("#") && it.length == 7 }
                     val rim = m.optString("rim", "").trim().takeIf { it.startsWith("#") && it.length == 7 }
                     cur = cur.copy(label = lbl, icon = ic, customIcon = custIc, customFillHex = fill, customRimHex = rim)
                 }
                 base[i] = cur
+            }
+            val customArr = root.optJSONArray("custom_buttons")
+            if (customArr != null) {
+                val existingIds = base.mapTo(HashSet()) { it.id }
+                val limit = min(customArr.length(), MAX_USER_CUSTOM_BUTTONS)
+                for (i in 0 until limit) {
+                    val co = customArr.optJSONObject(i) ?: continue
+                    val cid = co.optString("id", "").trim().take(40)
+                    val dik = co.optInt("dik", 0)
+                    if (cid.isEmpty() || dik !in 1..255 || existingIds.contains(cid)) continue
+                    existingIds += cid
+                    val scene = EditorScene.fromJsonKey(co.optString("scene", "battle"))
+                    val defLbl = co.optString("label", "").trim().ifEmpty { ModKeybindCatalog.dikKeyName(dik) }.take(18)
+                    val defIc = co.optString("icon", "none").trim().ifEmpty { "none" }
+                    var cur = EditableTouchButton(
+                        id = cid,
+                        defaultLabel = defLbl,
+                        label = defLbl,
+                        scene = scene,
+                        defaultIcon = "none",
+                        icon = defIc,
+                        nx = co.optDouble("nx", 0.50).toFloat().coerceIn(0.03f, 0.97f),
+                        ny = co.optDouble("ny", 0.42).toFloat().coerceIn(0.04f, 0.96f),
+                        sizeShort = co.optDouble("size", 0.095).toFloat().coerceIn(0.06f, 0.24f),
+                        visible = co.optInt("visible", 1) != 0,
+                        isUserCustom = true,
+                        dikCode = dik,
+                        needCtrl = co.optInt("ctrl", 0) != 0,
+                        needShift = co.optInt("shift", 0) != 0,
+                        needAlt = co.optInt("alt", 0) != 0,
+                        toggleMode = co.optInt("toggle", 0) != 0
+                    )
+                    val arr = buttonsObj?.optJSONArray(cid)
+                    if (arr != null && arr.length() >= 3) {
+                        val nx = arr.optDouble(0, cur.nx.toDouble()).toFloat().coerceIn(0.03f, 0.97f)
+                        val ny = arr.optDouble(1, cur.ny.toDouble()).toFloat().coerceIn(0.04f, 0.96f)
+                        val sz = arr.optDouble(2, cur.sizeShort.toDouble()).toFloat().coerceIn(0.06f, 0.24f)
+                        val vis = if (arr.length() >= 4) arr.optInt(3, if (cur.visible) 1 else 0) != 0 else cur.visible
+                        cur = cur.copy(nx = nx, ny = ny, sizeShort = sz, visible = vis)
+                    }
+                    val m = metaObj?.optJSONObject(cid)
+                    if (m != null) {
+                        val lbl = m.optString("label", "").trim().ifEmpty { cur.label }.take(18)
+                        val ic = m.optString("icon", "").trim().ifEmpty { cur.icon }
+                        val custIc = m.optInt("custom_icon", 0) != 0
+                        val fill = m.optString("fill", "").trim().takeIf { it.startsWith("#") && it.length == 7 }
+                        val rim = m.optString("rim", "").trim().takeIf { it.startsWith("#") && it.length == 7 }
+                        cur = cur.copy(label = lbl, icon = ic, customIcon = custIc, customFillHex = fill, customRimHex = rim)
+                    }
+                    base += cur
+                }
             }
             val t = root.optJSONObject("theme")
             if (t != null) {
@@ -343,26 +454,38 @@ object ControlsEditorCodec {
     ): String {
         val btns = JSONObject()
         val meta = JSONObject()
+        val prevCustomIds = HashSet<String>()
         if (!existingJson.isNullOrBlank()) {
             try {
                 val prev = JSONObject(existingJson)
+                prev.optJSONArray("custom_buttons")?.let { prevCustom ->
+                    for (i in 0 until prevCustom.length()) {
+                        val cid = prevCustom.optJSONObject(i)?.optString("id", "").orEmpty()
+                        if (cid.isNotEmpty()) prevCustomIds += cid
+                    }
+                }
                 prev.optJSONObject("buttons")?.let { prevBtns ->
                     val keys = prevBtns.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        btns.put(k, prevBtns.get(k))
+                        if (!prevCustomIds.contains(k) && !k.startsWith("user_btn_")) {
+                            btns.put(k, prevBtns.get(k))
+                        }
                     }
                 }
                 prev.optJSONObject("meta")?.let { prevMeta ->
                     val keys = prevMeta.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        meta.put(k, prevMeta.get(k))
+                        if (!prevCustomIds.contains(k) && !k.startsWith("user_btn_")) {
+                            meta.put(k, prevMeta.get(k))
+                        }
                     }
                 }
             } catch (_: Throwable) {
             }
         }
+        val customArr = JSONArray()
         for (b in buttons) {
             btns.put(
                 b.id,
@@ -379,6 +502,24 @@ object ControlsEditorCodec {
             if (!b.customFillHex.isNullOrBlank()) m.put("fill", b.customFillHex)
             if (!b.customRimHex.isNullOrBlank()) m.put("rim", b.customRimHex)
             meta.put(b.id, m)
+            if (b.isUserCustom && b.dikCode in 1..255) {
+                customArr.put(
+                    JSONObject()
+                        .put("id", b.id)
+                        .put("label", b.label.ifBlank { b.defaultLabel })
+                        .put("scene", b.scene.jsonKey)
+                        .put("icon", b.icon.ifBlank { "none" })
+                        .put("dik", b.dikCode)
+                        .put("ctrl", if (b.needCtrl) 1 else 0)
+                        .put("shift", if (b.needShift) 1 else 0)
+                        .put("alt", if (b.needAlt) 1 else 0)
+                        .put("toggle", if (b.toggleMode) 1 else 0)
+                        .put("nx", b.nx.toDouble())
+                        .put("ny", b.ny.toDouble())
+                        .put("size", b.sizeShort.toDouble())
+                        .put("visible", if (b.visible) 1 else 0)
+                )
+            }
         }
         val th = JSONObject()
             .put("fill", theme.fill)
@@ -391,9 +532,10 @@ object ControlsEditorCodec {
             .put("wheel_active", theme.wheelActive)
             .put("wheel_rim", theme.wheelRim)
         return JSONObject()
-            .put("version", 2)
+            .put("version", 3)
             .put("buttons", btns)
             .put("meta", meta)
+            .put("custom_buttons", customArr)
             .put("theme", th)
             .toString()
     }
@@ -557,6 +699,7 @@ fun ControlsEditorScreen(
     var wheelPreviewMode by rememberSaveable { mutableStateOf(WheelPreviewMode.OFF) }
     var wheelPreviewWedge by rememberSaveable { mutableIntStateOf(0) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var showAddButtonDialog by remember { mutableStateOf(false) }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
@@ -732,6 +875,30 @@ fun ControlsEditorScreen(
                         }
                     )
 
+                    val userCustomCount = remember(buttons) { buttons.count { it.isUserCustom } }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (userCustomCount > 0) {
+                                stringResource(R.string.controls_custom_buttons_count, userCustomCount)
+                            } else {
+                                stringResource(R.string.controls_canvas_tip)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        WseSecondaryButton(
+                            text = stringResource(R.string.controls_add_button),
+                            enabled = userCustomCount < ControlsEditorCodec.MAX_USER_CUSTOM_BUTTONS,
+                            onClick = { showAddButtonDialog = true }
+                        )
+                    }
+
                     // Interactive Touch Layout Preview Canvas (adapts to device aspect ratio: 4:3..21:9)
                     val effectiveWheelMode = when {
                         wheelPreviewMode != WheelPreviewMode.OFF -> wheelPreviewMode
@@ -770,7 +937,7 @@ fun ControlsEditorScreen(
                         ButtonInspectorCard(
                             button = selectedButton,
                             defaultSizeForButton = ControlsEditorCodec.defaultButtons(moduleName, detectedModCatalog)
-                                .firstOrNull { it.id == selectedButton.id }?.sizeShort ?: 0.10f,
+                                .firstOrNull { it.id == selectedButton.id }?.sizeShort ?: 0.095f,
                             hasExternalImage = customIconBitmaps.containsKey(selectedButton.id),
                             onUpdate = { updated ->
                                 buttons = buttons.map { if (it.id == updated.id) updated else it }
@@ -782,6 +949,17 @@ fun ControlsEditorScreen(
                                 buttons = buttons.map {
                                     if (it.id == selectedButton.id) it.copy(customIcon = false) else it
                                 }
+                            },
+                            onDeleteCustom = if (selectedButton.isUserCustom) {
+                                {
+                                    val delId = selectedButton.id
+                                    ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, delId)
+                                    customIconBitmaps = customIconBitmaps - delId
+                                    buttons = buttons.filterNot { it.id == delId }
+                                    selectedButtonId = null
+                                }
+                            } else {
+                                null
                             },
                             onClose = { selectedButtonId = null }
                         )
@@ -1028,6 +1206,39 @@ fun ControlsEditorScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (showAddButtonDialog) {
+        AddCustomButtonDialog(
+            scene = selectedScene,
+            onDismiss = { showAddButtonDialog = false },
+            onAdd = { label, dik, ctrl, shift, alt, toggle, iconKey ->
+                val (nx, ny) = ControlsEditorCodec.findFreeSpot(visibleInScene)
+                val newId = ControlsEditorCodec.nextCustomButtonId(buttons)
+                val cleanLabel = label.trim().ifEmpty { ModKeybindCatalog.dikKeyName(dik) }.take(18)
+                val created = EditableTouchButton(
+                    id = newId,
+                    defaultLabel = cleanLabel,
+                    label = cleanLabel,
+                    scene = selectedScene,
+                    defaultIcon = "none",
+                    icon = iconKey,
+                    nx = nx,
+                    ny = ny,
+                    sizeShort = 0.095f,
+                    visible = true,
+                    isUserCustom = true,
+                    dikCode = dik,
+                    needCtrl = ctrl,
+                    needShift = shift,
+                    needAlt = alt,
+                    toggleMode = toggle
+                )
+                buttons = buttons + created
+                selectedButtonId = created.id
+                showAddButtonDialog = false
+            }
+        )
     }
 
     if (showResetDialog) {
@@ -1390,6 +1601,23 @@ private fun ControlsPreviewCanvas(
                                 .padding(3.dp)
                                 .clip(CircleShape)
                         )
+                    } else if (btn.icon == "none") {
+                        val keyText = btn.label.ifBlank { btn.defaultLabel }.take(6)
+                        val fontSp = when {
+                            keyText.length <= 2 -> 13.sp
+                            keyText.length <= 4 -> 10.sp
+                            else -> 8.5.sp
+                        }
+                        Text(
+                            text = keyText,
+                            color = bIconTint.copy(alpha = (alpha + 0.22f).coerceAtMost(1f)),
+                            fontSize = fontSp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 3.dp)
+                        )
                     } else {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawTouchIcon(
@@ -1404,7 +1632,7 @@ private fun ControlsPreviewCanvas(
                 }
             }
 
-            if (prefs.showButtonLabels && btn.label.isNotBlank()) {
+            if (prefs.showButtonLabels && btn.icon != "none" && btn.label.isNotBlank()) {
                 val placeBelow = cyPx + rPx + canvasPadPx + btnLabelHPx < heightPx - canvasPadPx
                 val labelY = if (placeBelow) {
                     cyPx + rPx + canvasPadPx
@@ -1431,6 +1659,255 @@ private fun ControlsPreviewCanvas(
     }
 }
 
+private enum class CustomKeyCategory(@StringRes val labelRes: Int) {
+    LETTERS(R.string.controls_custom_key_cat_letters),
+    NUMBERS(R.string.controls_custom_key_cat_numbers),
+    FUNCTION(R.string.controls_custom_key_cat_fn),
+    SPECIAL(R.string.controls_custom_key_cat_special)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomKeyPickerSection(
+    selectedDik: Int,
+    needCtrl: Boolean,
+    needShift: Boolean,
+    needAlt: Boolean,
+    toggleMode: Boolean,
+    onSelectDik: (Int) -> Unit,
+    onModifiersChange: (ctrl: Boolean, shift: Boolean, alt: Boolean) -> Unit,
+    onToggleModeChange: (Boolean) -> Unit
+) {
+    val colors = LocalWseColors.current
+    var keyCategory by rememberSaveable { mutableStateOf(CustomKeyCategory.LETTERS) }
+    val keysForCategory = remember(keyCategory) {
+        when (keyCategory) {
+            CustomKeyCategory.LETTERS -> ModKeybindCatalog.LETTER_KEYS
+            CustomKeyCategory.NUMBERS -> ModKeybindCatalog.NUMBER_KEYS
+            CustomKeyCategory.FUNCTION -> ModKeybindCatalog.FUNCTION_KEYS
+            CustomKeyCategory.SPECIAL -> ModKeybindCatalog.SPECIAL_KEYS
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.controls_custom_key_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (cat in CustomKeyCategory.entries) {
+                val sel = keyCategory == cat
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (sel) colors.primary.copy(alpha = 0.20f) else colors.surfaceContainer)
+                        .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                        .wseFocusRing()
+                        .clickable { keyCategory = cat }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = stringResource(cat.labelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (sel) colors.primary else colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for ((dik, name) in keysForCategory) {
+                val active = selectedDik == dik
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .widthIn(min = 38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) colors.primary.copy(alpha = 0.24f) else colors.surfaceContainer)
+                        .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                        .wseFocusRing()
+                        .clickable { onSelectDik(dik) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) colors.primary else colors.onSurface
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.controls_custom_modifiers),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            for ((modLabel, modActive, onToggle) in listOf(
+                Triple("Ctrl", needCtrl) { onModifiersChange(!needCtrl, needShift, needAlt) },
+                Triple("Shift", needShift) { onModifiersChange(needCtrl, !needShift, needAlt) },
+                Triple("Alt", needAlt) { onModifiersChange(needCtrl, needShift, !needAlt) }
+            )) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (modActive) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
+                        .border(1.dp, if (modActive) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                        .wseFocusRing()
+                        .clickable { onToggle() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = modLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (modActive) colors.primary else colors.onSurface
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.controls_custom_press_mode),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            for ((modeLabelRes, isToggle) in listOf(
+                R.string.controls_custom_mode_hold to false,
+                R.string.controls_custom_mode_toggle to true
+            )) {
+                val active = toggleMode == isToggle
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
+                        .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                        .wseFocusRing()
+                        .clickable { onToggleModeChange(isToggle) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = stringResource(modeLabelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) colors.primary else colors.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddCustomButtonDialog(
+    scene: EditorScene,
+    onDismiss: () -> Unit,
+    onAdd: (label: String, dik: Int, ctrl: Boolean, shift: Boolean, alt: Boolean, toggle: Boolean, iconKey: String) -> Unit
+) {
+    val colors = LocalWseColors.current
+    var selectedDik by rememberSaveable { mutableIntStateOf(0x16) } // Default: U
+    var needCtrl by rememberSaveable { mutableStateOf(false) }
+    var needShift by rememberSaveable { mutableStateOf(false) }
+    var needAlt by rememberSaveable { mutableStateOf(false) }
+    var toggleMode by rememberSaveable { mutableStateOf(false) }
+    var labelEdited by rememberSaveable { mutableStateOf(false) }
+    var label by rememberSaveable { mutableStateOf(ModKeybindCatalog.dikKeyName(0x16)) }
+    var useTextIcon by rememberSaveable { mutableStateOf(true) }
+
+    fun syncAutoLabel(dik: Int, ctrl: Boolean, shift: Boolean, alt: Boolean) {
+        if (!labelEdited) {
+            label = ModKeybindCatalog.formatKeyChord(dik, ctrl, shift, alt).take(18)
+        }
+    }
+
+    WseContentDialog(
+        title = "${stringResource(R.string.controls_add_dialog_title)} (${stringResource(scene.labelRes)})",
+        confirm = WseDialogAction(stringResource(R.string.controls_add_dialog_confirm)) {
+            onAdd(label, selectedDik, needCtrl, needShift, needAlt, toggleMode, if (useTextIcon) "none" else "star")
+        },
+        dismiss = WseDialogAction(stringResource(R.string.common_cancel), onDismiss),
+        onDismissRequest = onDismiss
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = { txt ->
+                    label = txt.take(18)
+                    labelEdited = txt.isNotBlank()
+                },
+                label = { Text(stringResource(R.string.controls_inspector_button_name)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            CustomKeyPickerSection(
+                selectedDik = selectedDik,
+                needCtrl = needCtrl,
+                needShift = needShift,
+                needAlt = needAlt,
+                toggleMode = toggleMode,
+                onSelectDik = { dik ->
+                    selectedDik = dik
+                    syncAutoLabel(dik, needCtrl, needShift, needAlt)
+                },
+                onModifiersChange = { c, sh, a ->
+                    needCtrl = c
+                    needShift = sh
+                    needAlt = a
+                    syncAutoLabel(selectedDik, c, sh, a)
+                },
+                onToggleModeChange = { toggleMode = it }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((txtRes, isText) in listOf(
+                    R.string.controls_custom_icon_text to true,
+                    R.string.icon_star to false
+                )) {
+                    val active = useTextIcon == isText
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainer)
+                            .border(1.dp, if (active) colors.primary else colors.outline, RoundedCornerShape(8.dp))
+                            .wseFocusRing()
+                            .clickable { useTextIcon = isText }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(txtRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) colors.primary else colors.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ButtonInspectorCard(
     button: EditableTouchButton,
@@ -1439,6 +1916,7 @@ private fun ButtonInspectorCard(
     onUpdate: (EditableTouchButton) -> Unit,
     onPickExternalImage: () -> Unit,
     onClearExternalImage: () -> Unit,
+    onDeleteCustom: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val colors = LocalWseColors.current
@@ -1467,6 +1945,58 @@ private fun ButtonInspectorCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (button.isUserCustom) {
+                var showKeyEditor by rememberSaveable(button.id) { mutableStateOf(false) }
+                val chordName = ModKeybindCatalog.formatKeyChord(
+                    button.dikCode, button.needCtrl, button.needShift, button.needAlt
+                )
+                val modeName = stringResource(
+                    if (button.toggleMode) R.string.controls_custom_mode_toggle else R.string.controls_custom_mode_hold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceContainer)
+                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
+                        .wseFocusRing()
+                        .clickable { showKeyEditor = !showKeyEditor }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.controls_custom_key_summary, chordName, modeName),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (showKeyEditor) {
+                            stringResource(R.string.common_hide_chevron)
+                        } else {
+                            stringResource(R.string.controls_custom_change_key)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accent
+                    )
+                }
+                if (showKeyEditor) {
+                    CustomKeyPickerSection(
+                        selectedDik = button.dikCode,
+                        needCtrl = button.needCtrl,
+                        needShift = button.needShift,
+                        needAlt = button.needAlt,
+                        toggleMode = button.toggleMode,
+                        onSelectDik = { newDik -> onUpdate(button.copy(dikCode = newDik)) },
+                        onModifiersChange = { c, sh, a ->
+                            onUpdate(button.copy(needCtrl = c, needShift = sh, needAlt = a))
+                        },
+                        onToggleModeChange = { tog -> onUpdate(button.copy(toggleMode = tog)) }
+                    )
+                }
+            }
 
             SwitchListItem(
                 headline = stringResource(R.string.controls_inspector_visible),
@@ -1500,11 +2030,18 @@ private fun ButtonInspectorCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurfaceVariant
                 )
-                if (button.icon != button.defaultIcon || button.customIcon) {
-                    WseTextButton(
-                        text = stringResource(R.string.controls_inspector_default_icon),
-                        onClick = { onUpdate(button.copy(icon = button.defaultIcon, customIcon = false)) }
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (button.isUserCustom) {
+                        WseTextButton(
+                            text = stringResource(R.string.controls_custom_icon_text),
+                            onClick = { onUpdate(button.copy(icon = "none", customIcon = false)) }
+                        )
+                    } else if (button.icon != button.defaultIcon || button.customIcon) {
+                        WseTextButton(
+                            text = stringResource(R.string.controls_inspector_default_icon),
+                            onClick = { onUpdate(button.copy(icon = button.defaultIcon, customIcon = false)) }
+                        )
+                    }
                 }
             }
             Row(
@@ -1632,6 +2169,18 @@ private fun ButtonInspectorCard(
                     WseTextButton(
                         text = stringResource(R.string.controls_inspector_follow_theme),
                         onClick = { onUpdate(button.copy(customFillHex = null, customRimHex = null)) }
+                    )
+                }
+            }
+            if (onDeleteCustom != null) {
+                LauncherSectionDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    WseTextButton(
+                        text = stringResource(R.string.controls_custom_delete_button),
+                        onClick = onDeleteCustom
                     )
                 }
             }

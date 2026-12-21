@@ -359,7 +359,7 @@ class Wave2To4UnitTest {
     @Test
     fun touchIconCatalogExposesAllBuiltInIconsIncludingOldIcons() {
         val keys = TouchIconCatalog.ALL.map { it.key }
-        assertEquals(79 + TouchIconExtras.ICONS.size, keys.size)
+        assertEquals(82 + TouchIconExtras.ICONS.size, keys.size)
         assertTrue(TouchIconExtras.ICONS.size >= 100)
         assertEquals(TouchIconExtras.ICONS.map { it.key }.toSet(), TouchIconExtras.STEPS.keys)
         for ((key, steps) in TouchIconExtras.STEPS) {
@@ -367,7 +367,7 @@ class Wave2To4UnitTest {
         }
         assertEquals(keys.size, keys.toSet().size)
         assertEquals(TouchIconCatalog.ALL.size, ControlsEditorCodec.BUILTIN_ICON_CHOICES.size)
-        for (legacyKey in listOf("leave", "cancel", "give_all", "up", "down", "left", "right", "select", "orders_more", "keyboard", "chat")) {
+        for (legacyKey in listOf("leave", "cancel", "give_all", "up", "down", "left", "right", "select", "orders_more", "keyboard", "chat", "chat_all", "chat_team", "chat_local")) {
             assertTrue("Missing built-in icon $legacyKey", keys.contains(legacyKey))
         }
         assertEquals("leave", TouchIconCatalog.canonicalKey("door_exit"))
@@ -376,6 +376,72 @@ class Wave2To4UnitTest {
         for (cat in TouchIconCategory.entries.filter { it != TouchIconCategory.ALL }) {
             assertTrue("Empty category $cat", TouchIconCatalog.ALL.any { it.category == cat })
         }
+    }
+
+    @Test
+    fun controlsEditorCodecSupportsChatLetterIconsAndCustomButtons() {
+        val defaults = ControlsEditorCodec.defaultButtons()
+        assertEquals("chat_all", defaults.first { it.id == "chat" }.icon)
+        assertEquals("chat_team", defaults.first { it.id == "chat_team" }.icon)
+        assertEquals("chat_local", defaults.first { it.id == "chat_local" }.icon)
+
+        // Legacy v2 layout upgrades shared speech-bubble chat icons to T / Y.
+        val legacyV2 = """
+            {"version":2,
+             "buttons":{"chat":[0.315,0.095,0.088,1],"chat_team":[0.388,0.095,0.088,1]},
+             "meta":{"chat":{"label":"Chat","icon":"chat"},"chat_team":{"label":"Team","icon":"chat"}}}
+        """.trimIndent()
+        val (migrated, _) = ControlsEditorCodec.parseLayout(legacyV2)
+        assertEquals("chat_all", migrated.first { it.id == "chat" }.icon)
+        assertEquals("chat_team", migrated.first { it.id == "chat_team" }.icon)
+
+        // Add two custom buttons, serialize v3, parse back, then delete one and verify cleanup.
+        val custom1 = EditableTouchButton(
+            id = ControlsEditorCodec.nextCustomButtonId(migrated),
+            defaultLabel = "Ctrl+U",
+            label = "Ctrl+U",
+            scene = EditorScene.BATTLE,
+            defaultIcon = "none",
+            icon = "none",
+            nx = 0.50f,
+            ny = 0.42f,
+            sizeShort = 0.095f,
+            visible = true,
+            isUserCustom = true,
+            dikCode = 0x16,
+            needCtrl = true,
+            toggleMode = false
+        )
+        val withOne = migrated + custom1
+        val custom2 = EditableTouchButton(
+            id = ControlsEditorCodec.nextCustomButtonId(withOne),
+            defaultLabel = "Hold",
+            label = "Hold",
+            scene = EditorScene.CAMPAIGN_MAP,
+            defaultIcon = "none",
+            icon = "star",
+            nx = 0.40f,
+            ny = 0.35f,
+            sizeShort = 0.10f,
+            visible = true,
+            isUserCustom = true,
+            dikCode = 0x23,
+            toggleMode = true
+        )
+        val v3Json = ControlsEditorCodec.serializeLayout(withOne + custom2, TouchThemeSpec())
+        val (reloaded, _) = ControlsEditorCodec.parseLayout(v3Json)
+        val r1 = reloaded.first { it.id == custom1.id }
+        val r2 = reloaded.first { it.id == custom2.id }
+        assertTrue(r1.isUserCustom && r1.dikCode == 0x16 && r1.needCtrl && !r1.toggleMode && r1.icon == "none")
+        assertTrue(r2.isUserCustom && r2.dikCode == 0x23 && r2.toggleMode && r2.scene == EditorScene.CAMPAIGN_MAP && r2.icon == "star")
+
+        val afterDeleteJson = ControlsEditorCodec.serializeLayout(reloaded.filterNot { it.id == custom2.id }, TouchThemeSpec(), existingJson = v3Json)
+        val rootAfter = org.json.JSONObject(afterDeleteJson)
+        assertFalse(rootAfter.getJSONObject("buttons").has(custom2.id))
+        assertFalse(rootAfter.getJSONObject("meta").has(custom2.id))
+        val (finalList, _) = ControlsEditorCodec.parseLayout(afterDeleteJson)
+        assertTrue(finalList.any { it.id == custom1.id })
+        assertFalse(finalList.any { it.id == custom2.id })
     }
 
     @Test
