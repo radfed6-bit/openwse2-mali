@@ -930,7 +930,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         batch_mem_cost[b] = std::max(delta, kMinBatchDeltaBytes);
         // Any >1,000-call monolith runs alone on low-RAM devices so its peak never stacks with peers.
         if (low_ram_batches && (batch_opt_calls[b] + batch_light_calls[b]) > kGiantResumableFnCalls) {
-            batch_mem_cost[b] = std::max(batch_mem_cost[b], mem_budget_bytes + 1ULL);
+            batch_mem_cost[b] = std::max<std::uint64_t>(batch_mem_cost[b], mem_budget_bytes + std::uint64_t{1});
         }
     }
     // High-RAM hosts run largest first (LPT). Low-RAM devices run parallelizable batches first
