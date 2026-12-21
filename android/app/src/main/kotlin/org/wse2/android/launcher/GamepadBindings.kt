@@ -127,7 +127,12 @@ data class ModKeybindDef(
     val needAlt: Boolean = false,
     val toggleMode: Boolean = false,
     val reason: String = "",
-    val userAdded: Boolean = false
+    val userAdded: Boolean = false,
+    val icon: String = "star",
+    val pinned: Boolean = false,
+    val defaultNx: Float? = null,
+    val defaultNy: Float? = null,
+    val defaultSize: Float? = null
 ) {
     val pcKeyLabel: String
         get() = buildString {
@@ -150,6 +155,13 @@ data class ModKeybindDef(
         .put("toggle", toggleMode)
         .put("reason", reason)
         .put("userAdded", userAdded)
+        .put("icon", icon)
+        .put("pinned", pinned)
+        .apply {
+            if (defaultNx != null) put("nx", defaultNx.toDouble())
+            if (defaultNy != null) put("ny", defaultNy.toDouble())
+            if (defaultSize != null) put("size", defaultSize.toDouble())
+        }
 
     companion object {
         fun fromJson(obj: JSONObject): ModKeybindDef? {
@@ -157,6 +169,9 @@ data class ModKeybindDef(
             val dik = obj.optInt("dik", 0)
             if (id.isEmpty() || dik !in 1..255) return null
             val label = obj.optString("label", "").trim().ifEmpty { ModKeybindCatalog.dikKeyName(dik) }
+            val nx = if (obj.has("nx")) obj.optDouble("nx", -1.0).toFloat().takeIf { it in 0.03f..0.97f } else null
+            val ny = if (obj.has("ny")) obj.optDouble("ny", -1.0).toFloat().takeIf { it in 0.04f..0.96f } else null
+            val sz = if (obj.has("size")) obj.optDouble("size", 0.0).toFloat().takeIf { it in 0.06f..0.24f } else null
             return ModKeybindDef(
                 id = id,
                 label = label,
@@ -166,7 +181,12 @@ data class ModKeybindDef(
                 needAlt = obj.optBoolean("alt", false),
                 toggleMode = obj.optBoolean("toggle", false),
                 reason = obj.optString("reason", ""),
-                userAdded = obj.optBoolean("userAdded", false)
+                userAdded = obj.optBoolean("userAdded", false),
+                icon = obj.optString("icon", "").trim().ifEmpty { "star" },
+                pinned = obj.optBoolean("pinned", false),
+                defaultNx = nx,
+                defaultNy = ny,
+                defaultSize = sz
             )
         }
     }
@@ -182,6 +202,7 @@ data class PadModBinding(
 data class DetectedModCatalog(
     val moduleName: String = "",
     val crouchSupported: Boolean = false,
+    val isNapoleonicWars: Boolean = false,
     val items: List<ModKeybindDef> = emptyList()
 ) {
     val isEmpty: Boolean get() = !crouchSupported && items.isEmpty()
@@ -202,6 +223,7 @@ data class DetectedModCatalog(
                 DetectedModCatalog(
                     moduleName = obj.optString("module", ""),
                     crouchSupported = obj.optBoolean("crouch", false),
+                    isNapoleonicWars = obj.optBoolean("napoleonic", false),
                     items = list
                 )
             } catch (_: Throwable) {
@@ -259,7 +281,11 @@ object ModKeybindCatalog {
         0x1B to "]",
         0x2B to "\\",
         0xC7 to "Home",
-        0xCF to "End"
+        0xCF to "End",
+        0xC8 to "Up",
+        0xD0 to "Down",
+        0xCB to "Left",
+        0xCD to "Right"
     )
 
     private val DIK_NAMES: Map<Int, String> = mapOf(
@@ -279,7 +305,8 @@ object ModKeybindCatalog {
         0x3B to "F1", 0x3C to "F2", 0x3D to "F3", 0x3E to "F4",
         0x3F to "F5", 0x40 to "F6", 0x41 to "F7", 0x42 to "F8",
         0x43 to "F9", 0x44 to "F10", 0x57 to "F11", 0x58 to "F12",
-        0xC7 to "Home", 0xCF to "End", 0xD2 to "Insert", 0xD3 to "Del"
+        0xC7 to "Home", 0xC8 to "Up", 0xCB to "Left", 0xCD to "Right", 0xCF to "End", 0xD0 to "Down",
+        0xD2 to "Insert", 0xD3 to "Del"
     )
 
     fun dikKeyName(dik: Int): String = DIK_NAMES[dik] ?: "Key 0x${dik.toString(16).uppercase()}"

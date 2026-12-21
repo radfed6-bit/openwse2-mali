@@ -258,6 +258,7 @@ struct BattleContextFlags {
     static constexpr std::uint32_t kSpectating = 1U << 12;
     static constexpr std::uint32_t kDialogChoices = 1U << 13;
     static constexpr std::uint32_t kPartyMovable = 1U << 14;
+    static constexpr std::uint32_t kAltModeActive = 1U << 15;
 
     std::uint32_t value_mask = kOnFoot | kArmed | kHasWeapons | kHasShield | kHasTroops | kPartyMovable;
     // Bits set in `known_mask` are authoritative; unset bits fall back gracefully. Interact stays
@@ -579,6 +580,7 @@ struct TouchButtonSpec {
     bool has_custom_color = false; // Per-button color override (otherwise follows `cfg_.theme`)
     float custom_fill_r = 0.10F, custom_fill_g = 0.11F, custom_fill_b = 0.13F;
     float custom_rim_r = 0.74F, custom_rim_g = 0.70F, custom_rim_b = 0.64F;
+    bool is_pinned = false; // Pinned extra mod button stays directly on Battle HUD (outside `mod_menu`)
 };
 
 class RecompInputHub {
@@ -1129,12 +1131,37 @@ public:
     // assignable extra slots without overwriting user-customized buttons.
     void apply_detected_mod_controls(const wse::platform::DetectedModControls& detected) {
         const std::lock_guard<std::mutex> lock(m_);
+        is_napoleonic_wars_ = detected.is_napoleonic_wars;
         if (detected.crouch_supported) {
             battle_ctx_.known_mask |= BattleContextFlags::kCrouchAllowed;
             battle_ctx_.value_mask |= BattleContextFlags::kCrouchAllowed;
         }
-        // Populate extra slots 0..9 along the upper-right / mid-left edge cleanly.
+        // Apply Napoleonic Wars ergonomic defaults before importing any saved user layout
+        // so user customizations in Controls Editor always take precedence.
+        for (auto& b : buttons_) {
+            if (b.id == "weapon_mode") {
+                b.visible = detected.is_napoleonic_wars;
+                b.label = detected.is_napoleonic_wars ? "Bayonet" : "Mode";
+                b.nx = 0.695F;
+                b.ny = 0.595F;
+                b.size_short = detected.is_napoleonic_wars ? 0.100F : 0.094F;
+            } else if (b.id == "kick") {
+                b.visible = detected.is_napoleonic_wars;
+                b.nx = 0.610F;
+                b.ny = 0.720F;
+                b.size_short = 0.094F;
+            } else if (b.id == "zoom") {
+                b.label = detected.is_napoleonic_wars ? "Walk" : "Zoom";
+            } else if (b.id == "mod_menu") {
+                b.label = detected.is_napoleonic_wars ? "NW" : "Mods";
+                b.icon = detected.is_napoleonic_wars ? wse::platform::TouchIconId::volley_arrows
+                                                     : wse::platform::TouchIconId::star;
+            }
+        }
+        // Populate extra slots 0..9 cleanly (pinned buttons stay directly on the Battle HUD;
+        // collapsible buttons live behind `mod_menu` and use explicit coordinates when provided).
         std::size_t slot = 0U;
+        std::size_t collapsible_count = 0U;
         for (const auto& mod_btn : detected.buttons) {
             if (slot >= 10U) break;
             const std::size_t idx = extra_start_index_ + slot;
@@ -1147,16 +1174,30 @@ public:
             dst.need_ctrl = mod_btn.need_ctrl;
             dst.need_shift = mod_btn.need_shift;
             dst.action = mod_btn.toggle_mode ? OverlayActionKind::key_toggle : OverlayActionKind::key_hold;
+            dst.is_pinned = mod_btn.pinned;
+            if (mod_btn.default_nx >= 0.0F && mod_btn.default_ny >= 0.0F) {
+                dst.nx = std::clamp(mod_btn.default_nx, 0.03F, 0.97F);
+                dst.ny = std::clamp(mod_btn.default_ny, 0.04F, 0.96F);
+            } else {
+                const int i = static_cast<int>(slot);
+                dst.nx = (i < 5) ? (0.045F + static_cast<float>(i) * 0.068F) : (0.560F + static_cast<float>(i - 5) * 0.068F);
+                dst.ny = (i < 5) ? 0.235F : 0.095F;
+            }
+            dst.size_short = (mod_btn.default_size > 0.0F) ? std::clamp(mod_btn.default_size, 0.06F, 0.24F) : 0.090F;
             dst.visible = true;
             dst.enabled = true;
+            if (!mod_btn.pinned) {
+                ++collapsible_count;
+            }
             ++slot;
         }
-        detected_mod_count_ = slot;  // the buttons placed, before the loop below runs `slot` to 10
+        detected_mod_count_ = collapsible_count;
         // Hide unused extra slots unless manually enabled.
         for (; slot < 10U; ++slot) {
             const std::size_t idx = extra_start_index_ + slot;
             if (idx < buttons_.size()) {
                 buttons_[idx].visible = false;
+                buttons_[idx].is_pinned = false;
             }
         }
         mods_expanded_ = false;
@@ -2030,7 +2071,9 @@ public:
             float br = 0.0F;
             button_pixel_circle_locked(btn, w, h, bx, by, br);
 
-            const bool hi = btn.pressed || btn.latched;
+            const bool alt_active = (btn.id == "weapon_mode") &&
+                                    battle_ctx_.test_or_default(BattleContextFlags::kAltModeActive, false);
+            const bool hi = btn.pressed || btn.latched || alt_active;
             const bool gold_cheat = btn.is_cheat || btn.id == "cheat_menu";
             const bool eff_enabled = btn.enabled;
             const float alpha = !eff_enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
@@ -2066,7 +2109,7 @@ public:
                 wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
                                                ic_r, ic_g, ic_b, icon_a);
             }
-            if (cfg_.show_button_labels && !btn.label.empty()) {
+            if ((cfg_.show_button_labels || scene_ == TouchScene::orders) && !btn.label.empty()) {
                 const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);
@@ -2236,7 +2279,7 @@ private:
             return scene_ == TouchScene::battle && detected_mod_count_ > 0U;
         }
         if (b.is_extra) {
-            return scene_ == TouchScene::battle && mods_expanded_;
+            return scene_ == TouchScene::battle && (b.is_pinned || mods_expanded_ || edit_mode_);
         }
         if (b.scene != scene_) {
             return false;
@@ -3301,6 +3344,17 @@ private:
         static constexpr const char* kOrdersLabels[6] = {
             "CHARGE", "FOLLOW", "HOLD", "CAV", "ARCH", "INF"
         };
+        static constexpr Icon kNwOrdersIcons[6] = {
+            Icon::sword,          // 0: Top - Charge! (F1->F3)
+            Icon::arrow_right,    // 1: Top-Right - Follow (F1->F2)
+            Icon::shield,         // 2: Bottom-Right - Hold Pos (F1->F1)
+            Icon::volley_arrows,  // 3: Bottom - Volley / Fire At Command (F3->F4)
+            Icon::cancel_x,       // 4: Bottom-Left - Hold Fire (F3->F1)
+            Icon::crosshair,      // 5: Top-Left - Fire At Will (F3->F2)
+        };
+        static constexpr const char* kNwOrdersLabels[6] = {
+            "CHARGE", "FOLLOW", "HOLD", "VOLLEY", "HOLD F", "FIRE W"
+        };
         static constexpr Icon kWeaponIcons[4] = {
             Icon::weapon_mode,    // 0: Top - Weapon Mode (X)
             Icon::boot_kick,      // 1: Right - Kick (E)
@@ -3309,6 +3363,15 @@ private:
         };
         static constexpr const char* kWeaponLabels[4] = {
             "MODE", "KICK", "DROP", "SHIELD"
+        };
+        static constexpr Icon kNwWeaponIcons[4] = {
+            Icon::weapon_mode,    // 0: Top - Bayonet / Firearm Mode (X)
+            Icon::boot_kick,      // 1: Right - Kick (E)
+            Icon::drop_item,      // 2: Bottom - Drop Weapon (G)
+            Icon::bag,            // 3: Left - Sheath Weapon (\)
+        };
+        static constexpr const char* kNwWeaponLabels[4] = {
+            "BAYONET", "KICK", "DROP", "SHEATH"
         };
 
         const float ring_thick = r_out - r_in;
@@ -3327,8 +3390,10 @@ private:
             const float mid_r = 0.5F * (r_in + r_out);
             const float ix = cx + std::cos(center_a) * mid_r;
             const float iy = cy + std::sin(center_a) * mid_r;
-            const Icon ic = is_orders ? kOrdersIcons[i] : kWeaponIcons[i];
-            const char* lbl = is_orders ? kOrdersLabels[i] : kWeaponLabels[i];
+            const Icon ic = is_orders ? (is_napoleonic_wars_ ? kNwOrdersIcons[i] : kOrdersIcons[i])
+                                      : (is_napoleonic_wars_ ? kNwWeaponIcons[i] : kWeaponIcons[i]);
+            const char* lbl = is_orders ? (is_napoleonic_wars_ ? kNwOrdersLabels[i] : kOrdersLabels[i])
+                                        : (is_napoleonic_wars_ ? kNwWeaponLabels[i] : kWeaponLabels[i]);
             const float fg_r = sel ? th.active_icon_r : th.icon_r;
             const float fg_g = sel ? th.active_icon_g : th.icon_g;
             const float fg_b = sel ? th.active_icon_b : th.icon_b;
@@ -3494,14 +3559,26 @@ private:
                 on_scene_changed_locked(prev, scene_);
                 return;
             }
-            switch (sel) {
-            case 0: enqueue_key_macro_locked(dik::kF1, dik::kF3); break;  // Charge!
-            case 1: enqueue_key_macro_locked(dik::kF1, dik::kF2); break;  // Follow Me
-            case 2: enqueue_key_macro_locked(dik::kF1, dik::kF1); break;  // Hold Position
-            case 3: enqueue_key_macro_locked(dik::k3); break;             // Cavalry
-            case 4: enqueue_key_macro_locked(dik::k2); break;             // Archers
-            case 5: enqueue_key_macro_locked(dik::k1); break;             // Infantry
-            default: break;                                               // Center = Cancel
+            if (is_napoleonic_wars_) {
+                switch (sel) {
+                case 0: enqueue_key_macro_locked(dik::kF1, dik::kF3); break;  // Charge!
+                case 1: enqueue_key_macro_locked(dik::kF1, dik::kF2); break;  // Follow Me
+                case 2: enqueue_key_macro_locked(dik::kF1, dik::kF1); break;  // Hold Position
+                case 3: enqueue_key_macro_locked(dik::kF3, dik::kF4); break;  // Volley / Fire At My Command
+                case 4: enqueue_key_macro_locked(dik::kF3, dik::kF1); break;  // Hold Fire
+                case 5: enqueue_key_macro_locked(dik::kF3, dik::kF2); break;  // Fire At Will
+                default: break;                                               // Center = Cancel
+                }
+            } else {
+                switch (sel) {
+                case 0: enqueue_key_macro_locked(dik::kF1, dik::kF3); break;  // Charge!
+                case 1: enqueue_key_macro_locked(dik::kF1, dik::kF2); break;  // Follow Me
+                case 2: enqueue_key_macro_locked(dik::kF1, dik::kF1); break;  // Hold Position
+                case 3: enqueue_key_macro_locked(dik::k3); break;             // Cavalry
+                case 4: enqueue_key_macro_locked(dik::k2); break;             // Archers
+                case 5: enqueue_key_macro_locked(dik::k1); break;             // Infantry
+                default: break;                                               // Center = Cancel
+                }
             }
             return;
         }
@@ -3513,12 +3590,17 @@ private:
                 return;
             }
             switch (sel) {
-            case 0: enqueue_key_macro_locked(dik::kX); break;  // Toggle Weapon Mode
+            case 0: enqueue_key_macro_locked(dik::kX); break;  // Toggle Weapon Mode (Bayonet <-> Firearm)
             case 1: enqueue_key_macro_locked(dik::kE); break;  // Kick
             case 2: enqueue_key_macro_locked(dik::kG); break;  // Drop Weapon
-            case 3:                                            // Next Shield (mouse wheel down)
-                mouse_dz_ -= 120;
-                push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
+            case 3:
+                if (is_napoleonic_wars_) {
+                    enqueue_key_macro_locked(dik::kBackslash);  // Sheath Weapon (\)
+                } else {
+                    // Next Shield (mouse wheel down)
+                    mouse_dz_ -= 120;
+                    push_mouse_event_locked(8U, static_cast<std::uint32_t>(-120));
+                }
                 break;
             default: break;
             }
@@ -3983,14 +4065,16 @@ private:
         add({"attack", "Attack", TouchScene::battle, Icon::sword, OverlayActionKind::slide_attack, 0, 0, false, false, 0.905F, 0.71F, 0.165F});
         add({"defend", "Defend", TouchScene::battle, Icon::shield, OverlayActionKind::mouse_button, 0, 1, false, false, 0.785F, 0.74F, 0.130F});
         add({"jump", "Jump", TouchScene::battle, Icon::jump_arrow, OverlayActionKind::key_hold, dik::kSpace, 0, false, false, 0.910F, 0.49F, 0.110F});
-        add({"kick", "Kick", TouchScene::battle, Icon::boot_kick, OverlayActionKind::key_hold, dik::kE, 0, false, false, 0.815F, 0.49F, 0.102F, false});
+        add({"kick", "Kick", TouchScene::battle, Icon::boot_kick, OverlayActionKind::key_hold, dik::kE, 0, false, false, 0.610F, 0.720F, 0.094F, false});
         add({"use", "Use", TouchScene::battle, Icon::hand_use, OverlayActionKind::easy_dismount, dik::kF, 0, false, false, 0.910F, 0.30F, 0.108F});
         add({"zoom", "Zoom", TouchScene::battle, Icon::crosshair, OverlayActionKind::zoom_hold, dik::kLShift, 0, false, false, 0.805F, 0.54F, 0.104F});
         add({"switch_weapon", "Weapon", TouchScene::battle, Icon::switch_weapon, OverlayActionKind::weapon_radial, 0, 0, false, false, 0.695F, 0.78F, 0.100F});
         add({"next_shield", "Shield", TouchScene::battle, Icon::next_shield, OverlayActionKind::mouse_wheel_step, 0, 1, false, false, 0.765F, 0.82F, 0.092F, false});
-        add({"weapon_mode", "Mode", TouchScene::battle, Icon::weapon_mode, OverlayActionKind::key_hold, dik::kX, 0, false, false, 0.690F, 0.59F, 0.094F, false});
-        add({"drop", "Drop", TouchScene::battle, Icon::drop_item, OverlayActionKind::key_hold, dik::kG, 0, false, false, 0.610F, 0.80F, 0.088F, false});
-        add({"crouch", "Crouch", TouchScene::battle, Icon::crouch, OverlayActionKind::key_toggle, dik::kZ, 0, false, false, 0.065F, 0.44F, 0.098F});
+        add({"weapon_mode", "Mode", TouchScene::battle, Icon::weapon_mode, OverlayActionKind::key_hold, dik::kX, 0, false, false, 0.695F, 0.595F, 0.094F, false});
+        add({"drop", "Drop", TouchScene::battle, Icon::drop_item, OverlayActionKind::key_hold, dik::kG, 0, false, false, 0.530F, 0.800F, 0.088F, false});
+        // Warband toggles crouch on each Z key press (and automatically stands up on WASD),
+        // so `key_hold` ensures every tap emits a fresh rising edge without latching out of sync.
+        add({"crouch", "Crouch", TouchScene::battle, Icon::crouch, OverlayActionKind::key_hold, dik::kZ, 0, false, false, 0.065F, 0.44F, 0.098F});
         add({"camera", "Camera", TouchScene::battle, Icon::eye_cam, OverlayActionKind::key_hold, dik::kR, 0, false, false, 0.112F, 0.095F, 0.090F});
         add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_radial, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
         add({"mod_menu", "Mods", TouchScene::battle, Icon::star, OverlayActionKind::mod_menu_toggle, 0, 0, false, false, 0.246F, 0.095F, 0.090F});
@@ -4000,11 +4084,15 @@ private:
         add({"chat", "Chat", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
         add({"chat_team", "Team", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
 
-        // Orders 4-button sub-pad (replaces battle action clutter when issuing troop commands)
-        add({"orders_up", "Up", TouchScene::orders, Icon::arrow_up, OverlayActionKind::key_hold, dik::kF1, 0, false, false, 0.84F, 0.42F, 0.112F});
-        add({"orders_choose", "Choose", TouchScene::orders, Icon::arrow_right, OverlayActionKind::key_hold, dik::kF3, 0, false, false, 0.92F, 0.58F, 0.112F});
-        add({"orders_down", "Down", TouchScene::orders, Icon::arrow_down, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.84F, 0.74F, 0.112F});
-        add({"orders_back", "Back", TouchScene::orders, Icon::arrow_left, OverlayActionKind::orders_close, 0, 0, false, false, 0.76F, 0.58F, 0.112F});
+        // Orders F1-F6 command sub-pad (covers full Native & NW Commander Battle orders:
+        // Movement/Formation/Fire + 1-5 Rows, Volley Fire, Stand Closer, Spread Out, Mount/Dismount).
+        add({"orders_up", "F1", TouchScene::orders, Icon::arrow_up, OverlayActionKind::key_hold, dik::kF1, 0, false, false, 0.72F, 0.44F, 0.106F});
+        add({"orders_down", "F2", TouchScene::orders, Icon::arrow_down, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.82F, 0.44F, 0.106F});
+        add({"orders_choose", "F3", TouchScene::orders, Icon::arrow_right, OverlayActionKind::key_hold, dik::kF3, 0, false, false, 0.92F, 0.44F, 0.106F});
+        add({"orders_f4", "F4", TouchScene::orders, Icon::volley_arrows, OverlayActionKind::key_hold, dik::kF4, 0, false, false, 0.72F, 0.62F, 0.106F});
+        add({"orders_f5", "F5", TouchScene::orders, Icon::formation_wall, OverlayActionKind::key_hold, dik::kF5, 0, false, false, 0.82F, 0.62F, 0.106F});
+        add({"orders_f6", "F6", TouchScene::orders, Icon::crosshair, OverlayActionKind::key_hold, dik::kF6, 0, false, false, 0.92F, 0.62F, 0.106F});
+        add({"orders_back", "Back", TouchScene::orders, Icon::arrow_left, OverlayActionKind::orders_close, 0, 0, false, false, 0.82F, 0.80F, 0.106F});
 
         // Campaign Map controls (lifted above Warband's bottom toolbar and bottom-right Date/Gold bar)
         add({"stop_rest", "Rest", TouchScene::campaign_map, Icon::hourglass, OverlayActionKind::map_stop_rest, dik::kSpace, 0, false, false, 0.065F, 0.72F, 0.108F});
@@ -4146,6 +4234,7 @@ private:
     bool cheats_expanded_ = false;
     std::size_t detected_mod_count_ = 0U;
     bool mods_expanded_ = false;
+    bool is_napoleonic_wars_ = false;
     RadialMode radial_mode_ = RadialMode::none;
     int radial_pointer_ = -1;
     std::uint32_t radial_down_ms_ = 0U;

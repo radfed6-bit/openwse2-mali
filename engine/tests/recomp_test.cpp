@@ -11180,7 +11180,8 @@ int run_recomp_suite(const char* fixture_path) {
                    "NW PostFX: module postFX.fx recursively hashes root-level #include files");
         }
 
-        // 3. Napoleonic Wars controls detection & multiplayer Team Chat (Y)
+        // 3. Napoleonic Wars controls detection, pinned Cheer (C) & Bayonet (X), Kick (E), Crouch (Z),
+        //    NW Artillery cross D-pad, Surrender (P), Orders F1-F6 + NW radial wheels, and MP Team Chat (Y)
         {
             wse::platform::MemoryVfs vfs;
             vfs.write_text("Modules/Napoleonic Wars/module.ini",
@@ -11188,7 +11189,7 @@ int run_recomp_suite(const char* fixture_path) {
             vfs.write_text("Modules/Napoleonic Wars/presentations.txt",
                            "prsnt_multiplayer_cannon_crosshair 0 0 0\nprsnt_multiplayer_music 0 0 0\nprsnt_new_order_stuff 0 0 0\n");
             vfs.write_text("Modules/Napoleonic Wars/strings.txt",
-                           "str_fire_cannon Fire_Cannon\nstr_music_calls Command_Calls:\n");
+                           "str_fire_cannon Fire_Cannon\nstr_music_calls Command_Calls:\nstr_fire_at_my_command Fire_At_My_Command\n");
             // key_clicked F4 (62), O (24), V (47), B (48) and key_is_down UP (200), DOWN (208), LEFT (203), RIGHT (205)
             vfs.write_text("Modules/Napoleonic Wars/mission_templates.txt",
                            "71 1 62 71 1 24 71 1 47 71 1 48 70 1 200 70 1 208 70 1 203 70 1 205\n");
@@ -11200,30 +11201,125 @@ int run_recomp_suite(const char* fixture_path) {
                 }
                 return false;
             };
+            bool cheer_pinned = false;
+            for (const auto& b : det.buttons) {
+                if (b.id == "nw_voice_cheer") cheer_pinned = b.pinned;
+            }
+            const std::string det_json = wse::platform::detected_mod_controls_to_json(det);
             expect(det.is_napoleonic_wars && det.crouch_supported && det.firearms_supported &&
-                       det.buttons.size() == 10U &&
-                       has_id("nw_volley_orders", 0x3EU) && has_id("nw_voice_cheer", 0x2EU) &&
-                       has_id("nw_music", 0x19U) && has_id("nw_officer_chat", 0x18U) &&
-                       has_id("nw_action_v", 0x2FU) && has_id("nw_action_b", 0x30U) &&
+                       det.buttons.size() == 10U && cheer_pinned &&
+                       has_id("nw_voice_cheer", 0x2EU) && has_id("nw_action_v", 0x2FU) &&
+                       has_id("nw_surrender", 0x19U) && has_id("nw_volley_orders", 0x3EU) &&
+                       has_id("nw_officer_chat", 0x18U) && has_id("nw_action_b", 0x30U) &&
                        has_id("nw_aim_up", 0xC8U) && has_id("nw_aim_down", 0xD0U) &&
-                       has_id("nw_aim_left", 0xCBU) && has_id("nw_aim_right", 0xCDU),
-                   "NW controls: detects Volley(F4), Cheer(C), Music(P), Officer(O), V/B, and Artillery arrows");
+                       has_id("nw_aim_left", 0xCBU) && has_id("nw_aim_right", 0xCDU) &&
+                       det_json.find("\"napoleonic\":true") != std::string::npos &&
+                       det_json.find("\"pinned\":true") != std::string::npos,
+                   "NW controls: detects pinned Cheer(C), Salute(V), Surrender(P), Volley(F4), Officer(O), Action B(B), and Artillery D-pad");
 
             using namespace wse::recomp::shim;
             RecompInputHub hub;
+            hub.set_screen_size(1600, 720);
+            hub.set_surface_size(1600, 720);
+            hub.apply_detected_mod_controls(det);
             hub.on_show_cursor(false);
             hub.set_inferred_scene(TouchScene::battle);
             BattleContextFlags ctx{};
-            ctx.known_mask = BattleContextFlags::kMultiplayer;
-            ctx.value_mask = BattleContextFlags::kMultiplayer;
+            ctx.known_mask = BattleContextFlags::kMultiplayer | BattleContextFlags::kCrouchAllowed |
+                             BattleContextFlags::kArmed | BattleContextFlags::kHasAltMode |
+                             BattleContextFlags::kAltModeActive | BattleContextFlags::kOnFoot;
+            ctx.value_mask = BattleContextFlags::kMultiplayer | BattleContextFlags::kCrouchAllowed |
+                             BattleContextFlags::kArmed | BattleContextFlags::kHasAltMode |
+                             BattleContextFlags::kOnFoot;
             hub.set_battle_context(ctx);
             const auto vis = hub.visible_buttons_snapshot();
-            bool has_chat = false, has_team_chat = false;
-            for (const auto& b : vis) {
-                if (b.id == "chat") has_chat = true;
-                if (b.id == "chat_team") has_team_chat = true;
-            }
-            expect(has_chat && has_team_chat, "multiplayer HUD: shows both global Chat (T) and Team Chat (Y)");
+            auto find_vis = [&](const std::vector<TouchButtonSpec>& v, std::string_view id) -> const TouchButtonSpec* {
+                for (const auto& b : v) {
+                    if (b.id == id) return &b;
+                }
+                return nullptr;
+            };
+            const TouchButtonSpec* cheer_btn = find_vis(vis, "nw_voice_cheer");
+            const TouchButtonSpec* bayonet_btn = find_vis(vis, "weapon_mode");
+            const TouchButtonSpec* kick_btn = find_vis(vis, "kick");
+            const TouchButtonSpec* crouch_btn = find_vis(vis, "crouch");
+            const TouchButtonSpec* nw_menu_btn = find_vis(vis, "mod_menu");
+            expect(find_vis(vis, "chat") != nullptr && find_vis(vis, "chat_team") != nullptr &&
+                       cheer_btn != nullptr && bayonet_btn != nullptr && bayonet_btn->label == "Bayonet" &&
+                       kick_btn != nullptr && crouch_btn != nullptr && nw_menu_btn != nullptr &&
+                       nw_menu_btn->label == "NW" && find_vis(vis, "nw_surrender") == nullptr,
+                   "NW Battle HUD: directly shows Cheer(C), Bayonet(X), Kick(E), Crouch(Z), Chat(T/Y), and NW drawer toggle");
+
+            // Tapping Cheer (C), Bayonet (X), and Crouch (Z) emits clean press + release edges (never latches Z).
+            std::uint8_t ks[256]{};
+            auto tap_button = [&](const TouchButtonSpec& b, int pid, std::uint8_t expected_dik) {
+                const float bx = b.nx * 1600.0F;
+                const float by = b.ny * 720.0F;
+                hub.on_touch_event(pid, 0, bx, by);
+                hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                const bool down_ok = (ks[expected_dik] == 0x80U);
+                hub.on_touch_event(pid, 1, bx, by);
+                hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                const bool up_ok = (ks[expected_dik] == 0x00U);
+                return down_ok && up_ok;
+            };
+            expect(tap_button(*cheer_btn, 41, dik::kC) && tap_button(*bayonet_btn, 42, dik::kX) &&
+                       tap_button(*crouch_btn, 43, dik::kZ) && tap_button(*crouch_btn, 44, dik::kZ),
+                   "NW Battle HUD: Cheer(C), Bayonet(X), and Crouch(Z) emit reliable press/release edges");
+
+            // Expanding NW drawer reveals Surrender(P), Salute(V), Volley(F4), Officer(O), Action B(B), and Artillery D-pad.
+            hub.on_touch_event(45, 0, nw_menu_btn->nx * 1600.0F, nw_menu_btn->ny * 720.0F);
+            hub.on_touch_event(45, 1, nw_menu_btn->nx * 1600.0F, nw_menu_btn->ny * 720.0F);
+            const auto exp_vis = hub.visible_buttons_snapshot();
+            const TouchButtonSpec* aim_u = find_vis(exp_vis, "nw_aim_up");
+            const TouchButtonSpec* aim_d = find_vis(exp_vis, "nw_aim_down");
+            const TouchButtonSpec* aim_l = find_vis(exp_vis, "nw_aim_left");
+            const TouchButtonSpec* aim_r = find_vis(exp_vis, "nw_aim_right");
+            expect(find_vis(exp_vis, "nw_surrender") != nullptr && find_vis(exp_vis, "nw_action_v") != nullptr &&
+                       find_vis(exp_vis, "nw_volley_orders") != nullptr && find_vis(exp_vis, "nw_officer_chat") != nullptr &&
+                       aim_u != nullptr && aim_d != nullptr && aim_l != nullptr && aim_r != nullptr &&
+                       aim_u->ny < aim_l->ny && aim_l->ny < aim_d->ny && aim_l->nx < aim_u->nx && aim_u->nx < aim_r->nx,
+                   "NW drawer: reveals Surrender(P), Salute(V), Volley(F4), Officer(O), and a cross Artillery D-pad");
+
+            // Orders sub-pad exposes full F1-F6 command keys for Commander Battle.
+            const TouchButtonSpec* ord_btn = find_vis(vis, "orders");
+            expect(ord_btn != nullptr, "NW Battle HUD: Orders button present");
+            hub.on_touch_event(46, 0, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
+            hub.on_touch_event(46, 1, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
+            const auto ord_vis = hub.visible_buttons_snapshot();
+            expect(find_vis(ord_vis, "orders_up") != nullptr && find_vis(ord_vis, "orders_down") != nullptr &&
+                       find_vis(ord_vis, "orders_choose") != nullptr && find_vis(ord_vis, "orders_f4") != nullptr &&
+                       find_vis(ord_vis, "orders_f5") != nullptr && find_vis(ord_vis, "orders_f6") != nullptr &&
+                       find_vis(ord_vis, "orders_back") != nullptr,
+                   "NW Orders sub-pad: exposes F1-F6 for full Commander Battle formation & volley orders");
+
+            // Return to battle & verify NW Orders radial flick-down sends Volley (F3 -> F4) and Weapon flick-left sends Sheath (\).
+            const TouchButtonSpec* back_btn = find_vis(ord_vis, "orders_back");
+            hub.on_touch_event(47, 0, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
+            hub.on_touch_event(47, 1, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
+            hub.on_touch_event(48, 0, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
+            hub.on_touch_event(48, 2, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F + 75.0F);
+            hub.on_touch_event(48, 1, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F + 75.0F);
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool volley_f3 = (ks[dik::kF3] == 0x80U);
+            hub.tick_frame();
+            hub.tick_frame();
+            hub.tick_frame();
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool volley_f4 = (ks[dik::kF4] == 0x80U);
+            // Flush macro before weapon radial test.
+            for (int f = 0; f < 6; ++f) hub.tick_frame();
+            const TouchButtonSpec* wep_btn = find_vis(vis, "switch_weapon");
+            hub.on_touch_event(49, 0, wep_btn->nx * 1600.0F, wep_btn->ny * 720.0F);
+            hub.on_touch_event(49, 2, wep_btn->nx * 1600.0F - 75.0F, wep_btn->ny * 720.0F);
+            hub.on_touch_event(49, 1, wep_btn->nx * 1600.0F - 75.0F, wep_btn->ny * 720.0F);
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool nw_sheath = (ks[dik::kBackslash] == 0x80U);
+            expect(volley_f3 && volley_f4 && nw_sheath,
+                   "NW radial wheels: Orders flick-down sends Volley (F3->F4) and Weapon flick-left sends Sheath (\\)");
         }
 
         // 4. D3DX9 TGA header parsing for Napoleonic Wars shadow/bloom textures (chr_win_shadow.tga)

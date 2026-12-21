@@ -114,4 +114,28 @@ class GamepadBindingsTest {
         val ackAll = boundSpells.acknowledgeModKeys(listOf(GamepadBindings.CROUCH_MOD_KEY_ID))
         assertTrue(ackAll.unconfiguredNewModKeys(catalog).isEmpty())
     }
+
+    @Test
+    fun napoleonicWarsCatalogAndTouchEditorExposeBayonetCheerAndArtilleryControls() {
+        val catalog = DetectedModCatalog.fromJsonString(
+            """{"module":"Napoleonic Wars","crouch":true,"napoleonic":true,"items":[""" +
+                """{"id":"nw_voice_cheer","label":"Cheer","icon":"warcry","dik":46,"ctrl":false,"shift":false,"toggle":false,"pinned":true,"nx":0.065,"ny":0.285,"size":0.094,"reason":"Voice & cheer (C)"},""" +
+                """{"id":"nw_surrender","label":"Surrender","icon":"flag","dik":25,"ctrl":false,"shift":false,"toggle":false,"pinned":false,"nx":0.235,"ny":0.285,"size":0.088,"reason":"Surrender (P)"},""" +
+                """{"id":"nw_aim_up","label":"Aim Up","icon":"up","dik":200,"ctrl":false,"shift":false,"toggle":false,"pinned":false,"nx":0.750,"ny":0.150,"size":0.088,"reason":"Cannon up (Up)"}]}"""
+        )
+        assertTrue(catalog.isNapoleonicWars)
+        assertEquals("Up", ModKeybindCatalog.dikKeyName(0xC8))
+        assertEquals("Cheer (C)", catalog.items[0].displayTitle)
+        assertTrue(catalog.items[0].pinned)
+
+        val (btns, _) = ControlsEditorCodec.parseLayout(null, "Napoleonic Wars", catalog)
+        val bayonet = btns.first { it.id == "weapon_mode" }
+        val kick = btns.first { it.id == "kick" }
+        val cheer = btns.first { it.id == "nw_voice_cheer" }
+        val surrender = btns.first { it.id == "nw_surrender" }
+        assertTrue(bayonet.visible && bayonet.label == "Bayonet")
+        assertTrue(kick.visible)
+        assertTrue(cheer.visible && cheer.icon == "warcry")
+        assertTrue(surrender.visible && surrender.icon == "flag")
+    }
 }

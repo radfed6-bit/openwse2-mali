@@ -51,10 +51,15 @@
     <string name="controls_wheel_cav">CAV</string>
     <string name="controls_wheel_arch">ARCH</string>
     <string name="controls_wheel_inf">INF</string>
+    <string name="controls_wheel_volley">VOLLEY</string>
+    <string name="controls_wheel_hold_fire">HOLD F</string>
+    <string name="controls_wheel_fire_will">FIRE W</string>
     <string name="controls_wheel_mode">MODE</string>
+    <string name="controls_wheel_bayonet">BAYONET</string>
     <string name="controls_wheel_kick">KICK</string>
     <string name="controls_wheel_drop">DROP</string>
     <string name="controls_wheel_shield">SHIELD</string>
+    <string name="controls_wheel_sheath">SHEATH</string>
     <string name="controls_wheel_cancel">CANCEL</string>
     <string name="controls_wheel_next">NEXT</string>
     <string name="controls_wheel_selected">Selected wedge: %1$s</string>

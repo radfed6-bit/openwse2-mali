@@ -14,6 +14,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -33,6 +34,10 @@ struct DetectedModButton {
     bool need_shift = false;
     bool toggle_mode = false;
     std::string reason;  // Plain-English explanation shown in Launcher / Controls settings
+    bool pinned = false;  // When true, stays directly on Battle HUD without opening the Mods toggle
+    float default_nx = -1.0F;    // Optional normalized X override (< 0 uses default extra grid)
+    float default_ny = -1.0F;    // Optional normalized Y override (< 0 uses default extra grid)
+    float default_size = 0.0F;   // Optional size_short override (<= 0 uses default 0.090)
 };
 
 struct DetectedModControls {
@@ -513,15 +518,66 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
     };
 
     // 0. Napoleonic Wars DLC (multiplayer line battles, artillery cannons, musicians, naval helms)
-    // Checked before generic formation/key rules so NW gets accurate artillery aiming arrows,
-    // volley/commander orders (F4), voice/cheer commands (C), music menu (P), and officer chat (O).
+    // Checked before generic formation/key rules so NW gets a complete, module-accurate layout:
+    // - Battlecry / Voice / Salute (gk_character_window = C) pinned directly on the Battle HUD.
+    // - Surrender (gk_party_window = P; musician & sapper menus use RMB/Defend in NW),
+    //   Salute/Action V (V), Volley/Commander Orders (F4), Officer Chat (O), Action B (B),
+    //   and a 4-way Artillery Cannon / Ship Helm aiming D-pad (Up/Down/Left/Right) in the NW drawer.
     const bool is_nw = mod_detect_detail::contains_any(
         corpus, {"napoleonic wars", "prsnt_multiplayer_cannon_crosshair", "prsnt_multiplayer_artillery_icons",
                  "prsnt_multiplayer_music", "str_fire_cannon", "str_aim_cannon"});
     if (is_nw) {
         out.is_napoleonic_wars = true;
         out.firearms_supported = true;
-        if (key_active(mod_detect_detail::kDikF4)) {
+        // Battlecry / Voice commands / Salute (gk_character_window = C by default in NW):
+        // pinned directly on the left Battle HUD above Crouch for instant one-tap access.
+        add_unique(DetectedModButton{
+            "nw_voice_cheer",
+            "Cheer",
+            TouchIconId::war_horn,
+            mod_detect_detail::kDikC,
+            false,
+            false,
+            false,
+            "Napoleonic Wars battlecry, salute & officer voice commands (C)",
+            true,
+            0.065F,
+            0.285F,
+            0.094F,
+        });
+        if (key_active(mod_detect_detail::kDikV)) {
+            add_unique(DetectedModButton{
+                "nw_action_v",
+                "Salute",
+                TouchIconId::crown,
+                mod_detect_detail::kDikV,
+                false,
+                false,
+                false,
+                "Napoleonic Wars salute / custom server action (V)",
+                false,
+                0.155F,
+                0.285F,
+                0.088F,
+            });
+        }
+        // Surrender / Hands up (gk_party_window = P in NW; triggered via game_key_clicked(45)).
+        add_unique(DetectedModButton{
+            "nw_surrender",
+            "Surrender",
+            TouchIconId::target_flag,
+            mod_detect_detail::kDikP,
+            false,
+            false,
+            false,
+            "Napoleonic Wars surrender / hands up (P)",
+            false,
+            0.235F,
+            0.285F,
+            0.088F,
+        });
+        if (key_active(mod_detect_detail::kDikF4) ||
+            mod_detect_detail::contains_any(corpus, {"prsnt_new_order_stuff", "str_fire_at_my_command"})) {
             add_unique(DetectedModButton{
                 "nw_volley_orders",
                 "Volley",
@@ -531,30 +587,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 "Napoleonic Wars commander & volley fire orders (F4)",
-            });
-        }
-        // Voice commands / battle cheer (gk_cheer = C by default in NW).
-        add_unique(DetectedModButton{
-            "nw_voice_cheer",
-            "Cheer",
-            TouchIconId::war_horn,
-            mod_detect_detail::kDikC,
-            false,
-            false,
-            false,
-            "Napoleonic Wars voice commands & cheer menu (C)",
-        });
-        // Musician tune picker (prsnt_multiplayer_music, P by default in NW).
-        if (mod_detect_detail::contains_any(corpus, {"prsnt_multiplayer_music", "str_music_calls"})) {
-            add_unique(DetectedModButton{
-                "nw_music",
-                "Music",
-                TouchIconId::bell,
-                mod_detect_detail::kDikP,
                 false,
-                false,
-                false,
-                "Napoleonic Wars musician tunes & command calls (P)",
+                0.315F,
+                0.285F,
+                0.088F,
             });
         }
         if (key_active(mod_detect_detail::kDikO)) {
@@ -566,19 +602,11 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 false,
-                "Napoleonic Wars officer / custom chat (O)",
-            });
-        }
-        if (key_active(mod_detect_detail::kDikV)) {
-            add_unique(DetectedModButton{
-                "nw_action_v",
-                "Salute",
-                TouchIconId::target_flag,
-                mod_detect_detail::kDikV,
+                "Napoleonic Wars officer / regimental chat (O)",
                 false,
-                false,
-                false,
-                "Napoleonic Wars action / surrender key (V)",
+                0.395F,
+                0.285F,
+                0.088F,
             });
         }
         if (key_active(mod_detect_detail::kDikB)) {
@@ -590,10 +618,15 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 false,
-                "Napoleonic Wars secondary action key (B)",
+                "Napoleonic Wars secondary server action (B)",
+                false,
+                0.475F,
+                0.285F,
+                0.088F,
             });
         }
-        // Artillery cannon aiming (elevation/traverse) & ship helm steering use Arrow keys in NW.
+        // Artillery cannon aiming (elevation/traverse) & ship helm steering use Arrow keys in NW,
+        // laid out as a proper upper-right cross D-pad inside the expandable NW panel.
         if (mission_only_keys[mod_detect_detail::kDikUp] && mission_only_keys[mod_detect_detail::kDikDown] &&
             mission_only_keys[mod_detect_detail::kDikLeft] && mission_only_keys[mod_detect_detail::kDikRight]) {
             add_unique(DetectedModButton{
@@ -605,6 +638,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 "Napoleonic Wars cannon elevation / sail up (Up)",
+                false,
+                0.750F,
+                0.150F,
+                0.088F,
             });
             add_unique(DetectedModButton{
                 "nw_aim_down",
@@ -615,6 +652,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 "Napoleonic Wars cannon depression / sail down (Down)",
+                false,
+                0.750F,
+                0.350F,
+                0.088F,
             });
             add_unique(DetectedModButton{
                 "nw_aim_left",
@@ -625,6 +666,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 "Napoleonic Wars cannon traverse / helm left (Left)",
+                false,
+                0.695F,
+                0.250F,
+                0.088F,
             });
             add_unique(DetectedModButton{
                 "nw_aim_right",
@@ -635,6 +680,10 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
                 false,
                 false,
                 "Napoleonic Wars cannon traverse / helm right (Right)",
+                false,
+                0.805F,
+                0.250F,
+                0.088F,
             });
         }
     }
@@ -1022,6 +1071,8 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
     append_escaped(out, d.module_name);
     out += ",\"crouch\":";
     out += d.crouch_supported ? "true" : "false";
+    out += ",\"napoleonic\":";
+    out += d.is_napoleonic_wars ? "true" : "false";
     out += ",\"items\":[";
     for (std::size_t i = 0; i < d.buttons.size(); ++i) {
         const auto& b = d.buttons[i];
@@ -1030,6 +1081,8 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         append_escaped(out, b.id);
         out += ",\"label\":";
         append_escaped(out, b.label);
+        out += ",\"icon\":";
+        append_escaped(out, touch_icon_name(b.icon));
         out += ",\"dik\":";
         out += std::to_string(static_cast<unsigned>(b.dik_code));
         out += ",\"ctrl\":";
@@ -1038,6 +1091,19 @@ inline ControlsDatBindings load_controls_dat_bindings(Vfs& install_vfs,
         out += b.need_shift ? "true" : "false";
         out += ",\"toggle\":";
         out += b.toggle_mode ? "true" : "false";
+        out += ",\"pinned\":";
+        out += b.pinned ? "true" : "false";
+        if (b.default_nx >= 0.0F && b.default_ny >= 0.0F) {
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), ",\"nx\":%.3f,\"ny\":%.3f",
+                          static_cast<double>(b.default_nx), static_cast<double>(b.default_ny));
+            out += buf;
+        }
+        if (b.default_size > 0.0F) {
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), ",\"size\":%.3f", static_cast<double>(b.default_size));
+            out += buf;
+        }
         out += ",\"reason\":";
         append_escaped(out, b.reason);
         out.push_back('}');

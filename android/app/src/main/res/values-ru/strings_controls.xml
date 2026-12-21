@@ -51,10 +51,15 @@
     <string name="controls_wheel_cav">КАВ</string>
     <string name="controls_wheel_arch">ЛУЧ</string>
     <string name="controls_wheel_inf">ПЕХ</string>
+    <string name="controls_wheel_volley">ЗАЛП</string>
+    <string name="controls_wheel_hold_fire">НЕ СТР.</string>
+    <string name="controls_wheel_fire_will">ОГОНЬ</string>
     <string name="controls_wheel_mode">РЕЖИМ</string>
+    <string name="controls_wheel_bayonet">ШТЫК</string>
     <string name="controls_wheel_kick">ПИНОК</string>
     <string name="controls_wheel_drop">БРОСИТЬ</string>
     <string name="controls_wheel_shield">ЩИТ</string>
+    <string name="controls_wheel_sheath">УБРАТЬ</string>
     <string name="controls_wheel_cancel">ОТМЕНА</string>
     <string name="controls_wheel_next">СЛЕД.</string>
     <string name="controls_wheel_selected">Выбранный сектор: %1$s</string>

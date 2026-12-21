@@ -181,36 +181,108 @@ object ControlsEditorCodec {
         "#BDB3A3", "#EBBD4D", "#66C2FF", "#FF6B6B", "#5CE09B", "#D18CFF", "#FFFFFF"
     )
 
-    fun defaultButtons(): List<EditableTouchButton> = listOf(
-        // Battle
-        EditableTouchButton("game_esc", "Esc", "Esc", EditorScene.BATTLE, "pause", "pause", 0.045f, 0.095f, 0.092f, true),
-        EditableTouchButton("camera", "Camera", "Camera", EditorScene.BATTLE, "camera", "camera", 0.112f, 0.095f, 0.090f, true),
-        EditableTouchButton("orders", "Orders", "Orders", EditorScene.BATTLE, "orders", "orders", 0.179f, 0.155f, 0.095f, true),
-        EditableTouchButton("battle_tab", "Tab", "Tab", EditorScene.BATTLE, "tactical_map", "tactical_map", 0.945f, 0.095f, 0.092f, true),
-        EditableTouchButton("attack", "Attack", "Attack", EditorScene.BATTLE, "sword", "sword", 0.905f, 0.710f, 0.165f, true),
-        EditableTouchButton("defend", "Defend", "Defend", EditorScene.BATTLE, "shield", "shield", 0.785f, 0.740f, 0.130f, true),
-        EditableTouchButton("jump", "Jump", "Jump", EditorScene.BATTLE, "jump", "jump", 0.910f, 0.490f, 0.110f, true),
-        EditableTouchButton("use", "Use", "Use", EditorScene.BATTLE, "use", "use", 0.910f, 0.300f, 0.108f, true),
-        EditableTouchButton("zoom", "Zoom", "Zoom", EditorScene.BATTLE, "zoom", "zoom", 0.805f, 0.540f, 0.104f, true),
-        EditableTouchButton("switch_weapon", "Weapon", "Weapon", EditorScene.BATTLE, "weapon", "weapon", 0.695f, 0.780f, 0.100f, true),
-        EditableTouchButton("crouch", "Crouch", "Crouch", EditorScene.BATTLE, "crouch", "crouch", 0.065f, 0.440f, 0.098f, true),
-        EditableTouchButton("kick", "Kick", "Kick", EditorScene.BATTLE, "kick", "kick", 0.815f, 0.490f, 0.102f, false),
-        EditableTouchButton("weapon_mode", "Mode", "Mode", EditorScene.BATTLE, "weapon_mode", "weapon_mode", 0.690f, 0.590f, 0.094f, false),
-        EditableTouchButton("drop", "Drop", "Drop", EditorScene.BATTLE, "drop", "drop", 0.610f, 0.800f, 0.088f, false),
-        // World Map
-        EditableTouchButton("stop_rest", "Rest", "Rest", EditorScene.CAMPAIGN_MAP, "rest", "rest", 0.065f, 0.720f, 0.108f, true),
-        EditableTouchButton("fast_travel", "Fast", "Fast", EditorScene.CAMPAIGN_MAP, "fast_travel", "fast_travel", 0.145f, 0.720f, 0.108f, true),
-        EditableTouchButton("map_camera", "Follow", "Follow", EditorScene.CAMPAIGN_MAP, "map_follow", "map_follow", 0.855f, 0.720f, 0.108f, true),
-        EditableTouchButton("map_look", "Look", "Look", EditorScene.CAMPAIGN_MAP, "map_look", "map_look", 0.935f, 0.720f, 0.108f, true),
-        // Inventory / Trade / Loot
-        EditableTouchButton("trade_ctrl", "Ctrl", "Ctrl", EditorScene.TRADE, "stack_all", "stack_all", 0.935f, 0.560f, 0.108f, true),
-        // Party
-        EditableTouchButton("party_stack", "Stack", "Stack", EditorScene.PARTY, "stack_all", "stack_all", 0.935f, 0.420f, 0.108f, true),
-        EditableTouchButton("party_ten", "10", "10", EditorScene.PARTY, "ten", "ten", 0.935f, 0.580f, 0.108f, true)
-    )
+    fun isNapoleonicModule(moduleName: String, detectedModCatalog: DetectedModCatalog = DetectedModCatalog()): Boolean =
+        detectedModCatalog.isNapoleonicWars || moduleName.contains("napoleonic", ignoreCase = true)
 
-    fun parseLayout(rawJson: String?): Pair<List<EditableTouchButton>, TouchThemeSpec> {
-        val base = defaultButtons().toMutableList()
+    fun defaultButtons(
+        moduleName: String = "",
+        detectedModCatalog: DetectedModCatalog = DetectedModCatalog()
+    ): List<EditableTouchButton> {
+        val isNw = isNapoleonicModule(moduleName, detectedModCatalog)
+        val out = mutableListOf(
+            // Battle
+            EditableTouchButton("game_esc", "Esc", "Esc", EditorScene.BATTLE, "pause", "pause", 0.045f, 0.095f, 0.092f, true),
+            EditableTouchButton("camera", "Camera", "Camera", EditorScene.BATTLE, "camera", "camera", 0.112f, 0.095f, 0.090f, true),
+            EditableTouchButton("orders", "Orders", "Orders", EditorScene.BATTLE, "orders", "orders", 0.179f, 0.155f, 0.095f, true),
+            EditableTouchButton("battle_tab", "Tab", "Tab", EditorScene.BATTLE, "tactical_map", "tactical_map", 0.945f, 0.095f, 0.092f, true),
+            EditableTouchButton("attack", "Attack", "Attack", EditorScene.BATTLE, "sword", "sword", 0.905f, 0.710f, 0.165f, true),
+            EditableTouchButton("defend", "Defend", "Defend", EditorScene.BATTLE, "shield", "shield", 0.785f, 0.740f, 0.130f, true),
+            EditableTouchButton("jump", "Jump", "Jump", EditorScene.BATTLE, "jump", "jump", 0.910f, 0.490f, 0.110f, true),
+            EditableTouchButton("use", "Use", "Use", EditorScene.BATTLE, "use", "use", 0.910f, 0.300f, 0.108f, true),
+            EditableTouchButton(
+                "zoom",
+                if (isNw) "Walk" else "Zoom",
+                if (isNw) "Walk" else "Zoom",
+                EditorScene.BATTLE,
+                "zoom",
+                "zoom",
+                0.805f,
+                0.540f,
+                0.104f,
+                true
+            ),
+            EditableTouchButton("switch_weapon", "Weapon", "Weapon", EditorScene.BATTLE, "weapon", "weapon", 0.695f, 0.780f, 0.100f, true),
+            EditableTouchButton("crouch", "Crouch", "Crouch", EditorScene.BATTLE, "crouch", "crouch", 0.065f, 0.440f, 0.098f, true),
+            EditableTouchButton("kick", "Kick", "Kick", EditorScene.BATTLE, "kick", "kick", 0.610f, 0.720f, 0.094f, isNw),
+            EditableTouchButton(
+                "weapon_mode",
+                if (isNw) "Bayonet" else "Mode",
+                if (isNw) "Bayonet" else "Mode",
+                EditorScene.BATTLE,
+                "weapon_mode",
+                "weapon_mode",
+                0.695f,
+                0.595f,
+                if (isNw) 0.100f else 0.094f,
+                isNw
+            ),
+            EditableTouchButton("drop", "Drop", "Drop", EditorScene.BATTLE, "drop", "drop", 0.530f, 0.800f, 0.088f, false)
+        )
+        if (isNw) {
+            out += EditableTouchButton("mod_menu", "NW", "NW", EditorScene.BATTLE, "volley", "volley", 0.246f, 0.095f, 0.090f, true)
+            out += EditableTouchButton("chat", "Chat", "Chat", EditorScene.BATTLE, "chat", "chat", 0.315f, 0.095f, 0.088f, true)
+            out += EditableTouchButton("chat_team", "Team", "Team", EditorScene.BATTLE, "chat", "chat", 0.388f, 0.095f, 0.088f, true)
+            if (detectedModCatalog.items.isNotEmpty()) {
+                detectedModCatalog.items.forEachIndexed { idx, item ->
+                    val defNx = item.defaultNx ?: if (idx < 5) (0.045f + idx * 0.068f) else (0.560f + (idx - 5) * 0.068f)
+                    val defNy = item.defaultNy ?: if (idx < 5) 0.235f else 0.095f
+                    val defSz = item.defaultSize ?: 0.090f
+                    val ic = TouchIconCatalog.canonicalKey(item.icon)
+                    out += EditableTouchButton(item.id, item.label, item.label, EditorScene.BATTLE, ic, ic, defNx, defNy, defSz, true)
+                }
+            } else {
+                out += listOf(
+                    EditableTouchButton("nw_voice_cheer", "Cheer", "Cheer", EditorScene.BATTLE, "warcry", "warcry", 0.065f, 0.285f, 0.094f, true),
+                    EditableTouchButton("nw_action_v", "Salute", "Salute", EditorScene.BATTLE, "crown", "crown", 0.155f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_surrender", "Surrender", "Surrender", EditorScene.BATTLE, "flag", "flag", 0.235f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_volley_orders", "Volley", "Volley", EditorScene.BATTLE, "volley", "volley", 0.315f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_officer_chat", "Officer", "Officer", EditorScene.BATTLE, "chat", "chat", 0.395f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_action_b", "Action B", "Action B", EditorScene.BATTLE, "scroll", "scroll", 0.475f, 0.285f, 0.088f, true),
+                    EditableTouchButton("nw_aim_up", "Aim Up", "Aim Up", EditorScene.BATTLE, "up", "up", 0.750f, 0.150f, 0.088f, true),
+                    EditableTouchButton("nw_aim_down", "Aim Down", "Aim Down", EditorScene.BATTLE, "down", "down", 0.750f, 0.350f, 0.088f, true),
+                    EditableTouchButton("nw_aim_left", "Aim Left", "Aim Left", EditorScene.BATTLE, "left", "left", 0.695f, 0.250f, 0.088f, true),
+                    EditableTouchButton("nw_aim_right", "Aim Right", "Aim Right", EditorScene.BATTLE, "right", "right", 0.805f, 0.250f, 0.088f, true)
+                )
+            }
+        } else if (detectedModCatalog.items.isNotEmpty()) {
+            out += EditableTouchButton("mod_menu", "Mods", "Mods", EditorScene.BATTLE, "star", "star", 0.246f, 0.095f, 0.090f, true)
+            detectedModCatalog.items.forEachIndexed { idx, item ->
+                val defNx = item.defaultNx ?: if (idx < 5) (0.045f + idx * 0.068f) else (0.560f + (idx - 5) * 0.068f)
+                val defNy = item.defaultNy ?: if (idx < 5) 0.235f else 0.095f
+                val defSz = item.defaultSize ?: 0.090f
+                val ic = TouchIconCatalog.canonicalKey(item.icon)
+                out += EditableTouchButton(item.id, item.label, item.label, EditorScene.BATTLE, ic, ic, defNx, defNy, defSz, true)
+            }
+        }
+        // World Map, Inventory / Trade / Loot, Party
+        out += listOf(
+            EditableTouchButton("stop_rest", "Rest", "Rest", EditorScene.CAMPAIGN_MAP, "rest", "rest", 0.065f, 0.720f, 0.108f, true),
+            EditableTouchButton("fast_travel", "Fast", "Fast", EditorScene.CAMPAIGN_MAP, "fast_travel", "fast_travel", 0.145f, 0.720f, 0.108f, true),
+            EditableTouchButton("map_camera", "Follow", "Follow", EditorScene.CAMPAIGN_MAP, "map_follow", "map_follow", 0.855f, 0.720f, 0.108f, true),
+            EditableTouchButton("map_look", "Look", "Look", EditorScene.CAMPAIGN_MAP, "map_look", "map_look", 0.935f, 0.720f, 0.108f, true),
+            EditableTouchButton("trade_ctrl", "Ctrl", "Ctrl", EditorScene.TRADE, "stack_all", "stack_all", 0.935f, 0.560f, 0.108f, true),
+            EditableTouchButton("party_stack", "Stack", "Stack", EditorScene.PARTY, "stack_all", "stack_all", 0.935f, 0.420f, 0.108f, true),
+            EditableTouchButton("party_ten", "10", "10", EditorScene.PARTY, "ten", "ten", 0.935f, 0.580f, 0.108f, true)
+        )
+        return out
+    }
+
+    fun parseLayout(
+        rawJson: String?,
+        moduleName: String = "",
+        detectedModCatalog: DetectedModCatalog = DetectedModCatalog()
+    ): Pair<List<EditableTouchButton>, TouchThemeSpec> {
+        val base = defaultButtons(moduleName, detectedModCatalog).toMutableList()
         var theme = TouchThemeSpec()
         if (rawJson.isNullOrBlank()) return base to theme
         return try {
@@ -413,11 +485,27 @@ private val ORDERS_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
     "formation" to R.string.controls_wheel_inf
 )
 
+private val NW_ORDERS_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
+    "sword" to R.string.controls_wheel_charge,
+    "right" to R.string.controls_wheel_follow,
+    "shield" to R.string.controls_wheel_hold,
+    "volley" to R.string.controls_wheel_volley,
+    "cancel" to R.string.controls_wheel_hold_fire,
+    "zoom" to R.string.controls_wheel_fire_will
+)
+
 private val WEAPON_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
     "weapon_mode" to R.string.controls_wheel_mode,
     "kick" to R.string.controls_wheel_kick,
     "drop" to R.string.controls_wheel_drop,
     "next_shield" to R.string.controls_wheel_shield
+)
+
+private val NW_WEAPON_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
+    "weapon_mode" to R.string.controls_wheel_bayonet,
+    "kick" to R.string.controls_wheel_kick,
+    "drop" to R.string.controls_wheel_drop,
+    "bag" to R.string.controls_wheel_sheath
 )
 
 @Composable
@@ -452,11 +540,14 @@ fun ControlsEditorScreen(
     val detectedModCatalog = remember(moduleName) {
         DetectedModCatalog.load(filesDir, moduleName)
     }
+    val isNwModule = remember(moduleName, detectedModCatalog) {
+        ControlsEditorCodec.isNapoleonicModule(moduleName, detectedModCatalog)
+    }
     val initialLayoutJson = remember(moduleName) {
         ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName)
     }
-    val initialParsed = remember(moduleName, initialLayoutJson) {
-        ControlsEditorCodec.parseLayout(initialLayoutJson)
+    val initialParsed = remember(moduleName, initialLayoutJson, detectedModCatalog) {
+        ControlsEditorCodec.parseLayout(initialLayoutJson, moduleName, detectedModCatalog)
     }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
@@ -654,6 +745,7 @@ fun ControlsEditorScreen(
                         selectedButtonId = selectedButtonId,
                         wheelPreviewMode = effectiveWheelMode,
                         wheelPreviewWedge = wheelPreviewWedge,
+                        isNapoleonicWars = isNwModule,
                         prefs = prefs,
                         theme = theme,
                         customIcons = customIconBitmaps,
@@ -677,6 +769,8 @@ fun ControlsEditorScreen(
                     if (selectedButton != null) {
                         ButtonInspectorCard(
                             button = selectedButton,
+                            defaultSizeForButton = ControlsEditorCodec.defaultButtons(moduleName, detectedModCatalog)
+                                .firstOrNull { it.id == selectedButton.id }?.sizeShort ?: 0.10f,
                             hasExternalImage = customIconBitmaps.containsKey(selectedButton.id),
                             onUpdate = { updated ->
                                 buttons = buttons.map { if (it.id == updated.id) updated else it }
@@ -883,6 +977,7 @@ fun ControlsEditorScreen(
                                     InteractiveRadialWheelPreview(
                                         mode = wheelPreviewMode,
                                         selectedWedge = wheelPreviewWedge,
+                                        isNapoleonicWars = isNwModule,
                                         theme = theme,
                                         onSelectWedge = { wheelPreviewWedge = it }
                                     )
@@ -941,7 +1036,7 @@ fun ControlsEditorScreen(
             text = stringResource(R.string.controls_reset_dialog_text, moduleName),
             confirm = WseDialogAction(stringResource(R.string.common_reset)) {
                 showResetDialog = false
-                buttons = ControlsEditorCodec.defaultButtons()
+                buttons = ControlsEditorCodec.defaultButtons(moduleName, detectedModCatalog)
                 theme = TouchThemeSpec()
                 prefs = ModuleControlsPrefs()
                 gamepadBindings = GamepadBindings()
@@ -962,10 +1057,15 @@ fun ControlsEditorScreen(
 private fun InteractiveRadialWheelPreview(
     mode: WheelPreviewMode,
     selectedWedge: Int,
+    isNapoleonicWars: Boolean,
     theme: TouchThemeSpec,
     onSelectWedge: (Int) -> Unit
 ) {
-    val items = if (mode == WheelPreviewMode.ORDERS) ORDERS_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+    val items = if (mode == WheelPreviewMode.ORDERS) {
+        if (isNapoleonicWars) NW_ORDERS_WHEEL_ITEMS else ORDERS_WHEEL_ITEMS
+    } else {
+        if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+    }
     val count = items.size
     val activeIdx = selectedWedge.coerceIn(0, count - 1)
     val wf = ControlsEditorCodec.parseHexColor(theme.wheelFill)
@@ -1131,6 +1231,7 @@ private fun ControlsPreviewCanvas(
     selectedButtonId: String?,
     wheelPreviewMode: WheelPreviewMode,
     wheelPreviewWedge: Int,
+    isNapoleonicWars: Boolean,
     prefs: ModuleControlsPrefs,
     theme: TouchThemeSpec,
     customIcons: Map<String, ImageBitmap>,
@@ -1191,7 +1292,11 @@ private fun ControlsPreviewCanvas(
 
                 // Live radial wheel preview in center when Orders/Weapon is selected or toggled in theme card
                 if (wheelPreviewMode != WheelPreviewMode.OFF) {
-                    val items = if (wheelPreviewMode == WheelPreviewMode.ORDERS) ORDERS_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+                    val items = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
+                        if (isNapoleonicWars) NW_ORDERS_WHEEL_ITEMS else ORDERS_WHEEL_ITEMS
+                    } else {
+                        if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
+                    }
                     val count = items.size
                     val stepDeg = 360f / count.toFloat()
                     val activeIdx = wheelPreviewWedge.coerceIn(0, count - 1)
@@ -1329,6 +1434,7 @@ private fun ControlsPreviewCanvas(
 @Composable
 private fun ButtonInspectorCard(
     button: EditableTouchButton,
+    defaultSizeForButton: Float,
     hasExternalImage: Boolean,
     onUpdate: (EditableTouchButton) -> Unit,
     onPickExternalImage: () -> Unit,
@@ -1369,8 +1475,8 @@ private fun ButtonInspectorCard(
                 onCheckedChange = { v -> onUpdate(button.copy(visible = v)) }
             )
 
-            val defaultSize = remember(button.id) {
-                ControlsEditorCodec.defaultButtons().firstOrNull { it.id == button.id }?.sizeShort ?: 0.10f
+            val defaultSize = remember(button.id, defaultSizeForButton) {
+                defaultSizeForButton.coerceAtLeast(0.06f)
             }
             FloatSliderListItem(
                 headline = stringResource(R.string.controls_inspector_size),

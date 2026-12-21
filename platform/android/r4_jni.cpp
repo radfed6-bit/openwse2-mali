@@ -628,15 +628,22 @@ void poll_guest_scene_and_cheats() noexcept {
                     std::int32_t alt_usages[4]{};
                     std::memcpy(wielded, pl + (0xa78U - kPlayerLo), sizeof(wielded));
                     std::memcpy(alt_usages, pl + (0xa8cU - kPlayerLo), sizeof(alt_usages));
-                    ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode;
-                    if (wielded[0] >= 0 || wielded[1] >= 0) ctx.value_mask |= Ctx::kArmed;
-                    else ctx.value_mask &= ~Ctx::kArmed;
-                    bool has_alt = false;
-                    for (int i = 0; i < 4; ++i) {
-                        if (alt_usages[i] > 0) has_alt = true;
+                    ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode | Ctx::kAltModeActive;
+                    const bool armed = (wielded[0] >= 0 || wielded[1] >= 0);
+                    if (armed) {
+                        ctx.value_mask |= Ctx::kArmed | Ctx::kHasAltMode;
+                    } else {
+                        ctx.value_mask &= ~(Ctx::kArmed | Ctx::kHasAltMode);
                     }
-                    if (has_alt) ctx.value_mask |= Ctx::kHasAltMode;
-                    else ctx.value_mask &= ~Ctx::kHasAltMode;
+                    // `m_itemAlternativeUsages[slot]` is the active alt-mode toggle state
+                    // (0 = primary/firearm, non-zero = alternative/bayonet melee), not capability.
+                    const bool alt_active =
+                        (wielded[0] >= 0 && wielded[0] < 4 && alt_usages[wielded[0]] != 0);
+                    if (alt_active) {
+                        ctx.value_mask |= Ctx::kAltModeActive;
+                    } else {
+                        ctx.value_mask &= ~Ctx::kAltModeActive;
+                    }
                 }
             }
         }
