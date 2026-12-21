@@ -51,11 +51,6 @@ support.
     NW-adapted **Orders** (`Charge`, `Follow`, `Hold`, `Volley`, `Hold Fire`, `Fire at Will`) and
     **Weapon** (`Bayonet`, `Kick`, `Drop`, `Sheath`) radial wheels.
 
-### Fork-native updates
-- The built-in launcher update checker queries
-  [`radfed6-bit/openwse2-mali` Releases](https://github.com/radfed6-bit/openwse2-mali/releases) rather than
-  upstream.
-
 ## What it is
 
 Warband was made for Windows PCs. Its only official ARM port was built for the NVIDIA Shield on top
