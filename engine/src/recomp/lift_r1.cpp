@@ -1835,11 +1835,17 @@ bool R1Translator::emit_object(int opt_level, std::vector<char>& object, Transla
         }
         return false;
     }
-    for (const std::uint64_t va : impl_->light) {
-        const auto it = impl_->functions.find(va);
-        if (it != impl_->functions.end() && !it->second->empty()) {
-            it->second->addFnAttr(llvm::Attribute::NoInline);
-            it->second->addFnAttr(llvm::Attribute::OptimizeNone);
+    // When `light` functions share a batch with optimized functions (`opt_level > 0`), mark them
+    // `optnone` so the full -O1/-O2 pipeline skips them. In a solo `-O0` batch (`opt_level <= 0`),
+    // omit `optnone` so the O(N) `mem2reg + dce` fast-cold cleanup can strip dead register allocas
+    // and flag chains before GlobalISel (cutting compile time & RSS for `rglConfig::load/save`).
+    if (opt_level > 0) {
+        for (const std::uint64_t va : impl_->light) {
+            const auto it = impl_->functions.find(va);
+            if (it != impl_->functions.end() && !it->second->empty()) {
+                it->second->addFnAttr(llvm::Attribute::NoInline);
+                it->second->addFnAttr(llvm::Attribute::OptimizeNone);
+            }
         }
     }
     // Every function here that takes the thread's CpuState* first: no other pointer reaches that

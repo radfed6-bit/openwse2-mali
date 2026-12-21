@@ -315,6 +315,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         static constexpr const char* kHot[] = {
             "btCollision", "btDiscreteDynamics", "btSequentialImpulse", "btDbvt", "btGjk",
             "rglSkeleton", "rglManifold", "rglMatrix", "rglVector", "rglQuaternion",
+            "rglBone", "rglScene", "rglRender", "mbAgent", "mbMission",
             "lua", "WSE",
         };
         for (const char* p : kHot) {
@@ -576,6 +577,10 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         o.max_batch_rss_bytes != 0 ? o.max_batch_rss_bytes : kPerThreadBatchRssBudgetBytes;
     const bool low_ram_batches =
         o.max_batch_rss_bytes != 0 && o.max_batch_rss_bytes < kPerThreadBatchRssBudgetBytes;
+    // On low-RAM phones without a PGO profile, pack hot battle/render/physics symbols into
+    // dedicated -O1 batches instead of letting scattered hot methods pull ~70% of address windows
+    // onto slow SelectionDAG -O1; the remaining ~85% cold functions compile via fast-cold -O0.
+    const bool split_hot_cold = low_ram_batches && pgo_hot_vas.empty() && cold_opt < o.opt && !hot_vas.empty();
     const std::uint64_t window = static_cast<std::uint64_t>(batch) * 1024;
     std::vector<std::string> batch_name;
     std::vector<std::vector<std::uint64_t>> batch_vas;
@@ -583,6 +588,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     {
         std::map<std::uint64_t, std::vector<std::uint64_t>> win_map;
         std::vector<std::uint64_t> hot_list;
+        std::vector<std::uint64_t> low_ram_hot_list;
         std::vector<std::uint64_t> solo_hot_list;
         std::vector<std::uint64_t> solo_cold_list;
         std::vector<std::uint64_t> solo_light_list;
@@ -591,10 +597,12 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             const bool is_pgo_hot = pgo_hot_vas.count(va) != 0 && !is_light;
             const bool giant_resumable = info.resumable.count(va) != 0 && cost_of[va] > 1000U;
             const bool is_hooked = hooked_vas.count(va) != 0;
-            if (is_light) {
-                // Isolate giant unoptimized startup functions (`rglConfig::load` / `::save`) into
-                // solo `-O0` batches so LLVM uses `CodeGenOptLevel::None` (GlobalISel on AArch64)
-                // without dragging neighboring `-O2` functions into a ~1.8 GiB module.
+            const bool low_ram_giant = low_ram_batches && cost_of[va] > kGiantResumableFnCalls;
+            if (is_light || low_ram_giant) {
+                // Isolate giant unoptimized startup functions (`rglConfig::load` / `::save`) and,
+                // on <= 4 GB phones, any >1,000-call monolith (`mbStatement::execute`,
+                // `executeWSE`, `parseModuleIniLine`) into solo `-O0` batches so LLVM uses
+                // fast-cold GlobalISel without stalling SelectionDAG or spiking RAM.
                 solo_light_list.push_back(va);
             } else if (is_pgo_hot && (giant_resumable || is_hooked)) {
                 // Promote PGO-hot giant resumable functions (e.g. `mbStatement::execute`) and
@@ -606,6 +614,8 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                 hot_list.push_back(va);
             } else if (is_hooked) {
                 solo_cold_list.push_back(va);
+            } else if (split_hot_cold && hot_vas.count(va) != 0) {
+                low_ram_hot_list.push_back(va);
             } else {
                 win_map[(va - text_b) / window].push_back(va);
             }
@@ -674,21 +684,21 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             batch_opt.push_back(pgo_hot_opt);
         }
         for (auto& [w, vec] : win_map) {
-            const int win_opt = pgo_hot_vas.empty() ? o.opt : cold_opt;
+            const int win_opt = (!pgo_hot_vas.empty() || split_hot_cold) ? cold_opt : o.opt;
             if (!low_ram_batches) {
                 batch_name.push_back(m.tag + "_w" + std::to_string(w));
                 batch_vas.push_back(std::move(vec));
                 batch_opt.push_back(win_opt);
             } else {
-                // On <= 4 GB phones, split dense address windows so each multi-function batch
-                // stays under ~500 calls (~250 MiB at -O1) and never triggers Android LMK.
-                constexpr std::size_t kLowRamWindowMaxCalls = 500U;
+                // On <= 4 GB phones: fast-cold -O0 windows (`mem2reg+dce+GlobalISel`) stay compact
+                // (~40-60 KiB/call) up to 1,200 calls; -O1 windows (e.g. lua5164) cap at 500 calls.
+                const std::size_t max_win_calls = (win_opt <= 0) ? 1200U : 500U;
                 std::vector<std::uint64_t> sub;
                 std::size_t sub_calls = 0U;
                 std::size_t sub_idx = 0U;
                 for (const std::uint64_t va : vec) {
                     const std::size_t c = cost_of[va];
-                    if (!sub.empty() && sub_calls + c > kLowRamWindowMaxCalls) {
+                    if (!sub.empty() && sub_calls + c > max_win_calls) {
                         batch_name.push_back(m.tag + "_w" + std::to_string(w) +
                                              (sub_idx == 0U ? std::string{} : ("_s" + std::to_string(sub_idx))));
                         batch_vas.push_back(std::move(sub));
@@ -710,10 +720,36 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         }
         std::uint64_t next_solo_win =
             std::max<std::uint64_t>(10000ULL, win_map.empty() ? 0ULL : win_map.rbegin()->first + 1ULL);
+        if (!low_ram_hot_list.empty()) {
+            // Name symbol-hot low-RAM batches under `_w20000+` rather than `_hot_` so they do not
+            // collide with PGO `_hot_0` detection while still getting pruned automatically.
+            std::uint64_t next_hot_win = std::max<std::uint64_t>(20000ULL, next_solo_win + 1000ULL);
+            constexpr std::size_t kLowRamHotMaxFns = 96U;
+            constexpr std::size_t kLowRamHotMaxCalls = 450U;
+            std::vector<std::uint64_t> cur;
+            std::size_t cur_calls = 0U;
+            for (const std::uint64_t va : low_ram_hot_list) {
+                const std::size_t w = cost_of[va];
+                if (!cur.empty() && (cur.size() >= kLowRamHotMaxFns || cur_calls + w > kLowRamHotMaxCalls)) {
+                    batch_name.push_back(m.tag + "_w" + std::to_string(next_hot_win++));
+                    batch_vas.push_back(std::move(cur));
+                    batch_opt.push_back(o.opt);
+                    cur.clear();
+                    cur_calls = 0U;
+                }
+                cur.push_back(va);
+                cur_calls += w;
+            }
+            if (!cur.empty()) {
+                batch_name.push_back(m.tag + "_w" + std::to_string(next_hot_win++));
+                batch_vas.push_back(std::move(cur));
+                batch_opt.push_back(o.opt);
+            }
+        }
         for (const std::uint64_t va : solo_cold_list) {
             batch_name.push_back(m.tag + "_w" + std::to_string(next_solo_win++));
             batch_vas.push_back({va});
-            batch_opt.push_back(pgo_hot_vas.empty() ? o.opt : cold_opt);
+            batch_opt.push_back((!pgo_hot_vas.empty() || split_hot_cold) ? cold_opt : o.opt);
         }
         for (const std::uint64_t va : solo_light_list) {
             batch_name.push_back(m.tag + "_w" + std::to_string(next_solo_win++));
@@ -727,15 +763,17 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     std::vector<std::size_t> weight(n_batches, 0);
     std::size_t cold_batches = 0;
     for (std::size_t b = 0; b < n_batches; ++b) {
-        bool has_hot = !pgo_hot_vas.empty() ? (batch_opt[b] == pgo_hot_opt) : hot_vas.empty();
+        bool has_hot = (!pgo_hot_vas.empty() || split_hot_cold)
+                           ? (batch_opt[b] == (pgo_hot_vas.empty() ? o.opt : pgo_hot_opt))
+                           : hot_vas.empty();
         for (const std::uint64_t va : batch_vas[b]) {
             weight[b] += cost_of[va];
-            if (pgo_hot_vas.empty() && !has_hot && hot_vas.count(va) != 0) has_hot = true;
+            if (pgo_hot_vas.empty() && !split_hot_cold && !has_hot && hot_vas.count(va) != 0) has_hot = true;
         }
-        if (pgo_hot_vas.empty() && !has_hot && cold_opt != o.opt && batch_opt[b] != 0) {
+        if (pgo_hot_vas.empty() && !split_hot_cold && !has_hot && cold_opt != o.opt && batch_opt[b] != 0) {
             batch_opt[b] = cold_opt;
             ++cold_batches;
-        } else if (!pgo_hot_vas.empty() && batch_opt[b] == cold_opt) {
+        } else if ((split_hot_cold || !pgo_hot_vas.empty()) && batch_opt[b] == cold_opt) {
             ++cold_batches;
         }
     }
@@ -876,14 +914,37 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
             std::ofstream(key_file) << line << "\n" << batch_hash(b) << "\n";
         }
     }
-    // Largest first: the costly batches start early instead of holding up the end (on the phone
-    // the three largest stalled the run at 77/80, 2026-11-21), and the memory budget sees them
-    // while it can still run them apart.
-    std::stable_sort(todo.begin(), todo.end(), [&](std::size_t a, std::size_t b) { return weight[a] > weight[b]; });
-    // Memory budget: the call instructions of the batches being translated at once stay under half
-    // of what the system reports as available (kBytesPerCall each). A batch larger than the whole
-    // budget still runs, alone.
-    const std::size_t budget = std::max<std::size_t>(1, available_memory_bytes() / 2 / kBytesPerCall);
+    // Per-batch incremental RSS above the shared process baseline (~192 MiB), used to pace
+    // concurrent workers accurately across -O0, -O1, -O2, and exclusive solo monoliths.
+    constexpr std::uint64_t kProcessBaseBytes = 192ULL * 1024ULL * 1024ULL;
+    constexpr std::uint64_t kMinBatchDeltaBytes = 32ULL * 1024ULL * 1024ULL;
+    const std::uint64_t avail_bytes = available_memory_bytes();
+    const std::uint64_t mem_budget_bytes =
+        low_ram_batches
+            ? std::min<std::uint64_t>(rss_budget, std::max<std::uint64_t>(256ULL * 1024ULL * 1024ULL, avail_bytes / 2U))
+            : std::max<std::uint64_t>(64ULL * 1024ULL * 1024ULL, avail_bytes / 2U);
+    std::vector<std::uint64_t> batch_mem_cost(n_batches, kMinBatchDeltaBytes);
+    for (std::size_t b = 0; b < n_batches; ++b) {
+        const std::uint64_t delta =
+            batch_est_rss[b] > kProcessBaseBytes ? (batch_est_rss[b] - kProcessBaseBytes) : kMinBatchDeltaBytes;
+        batch_mem_cost[b] = std::max(delta, kMinBatchDeltaBytes);
+        // Any >1,000-call monolith runs alone on low-RAM devices so its peak never stacks with peers.
+        if (low_ram_batches && (batch_opt_calls[b] + batch_light_calls[b]) > kGiantResumableFnCalls) {
+            batch_mem_cost[b] = std::max(batch_mem_cost[b], mem_budget_bytes + 1ULL);
+        }
+    }
+    // High-RAM hosts run largest first (LPT). Low-RAM devices run parallelizable batches first
+    // (hot -O1 largest-first, then fast-cold -O0 largest-first) so all workers saturate at once
+    // and persist progress smoothly, leaving the few exclusive solo monoliths for the end.
+    std::stable_sort(todo.begin(), todo.end(), [&](std::size_t a, std::size_t b) {
+        if (low_ram_batches) {
+            const bool solo_a = batch_mem_cost[a] > mem_budget_bytes;
+            const bool solo_b = batch_mem_cost[b] > mem_budget_bytes;
+            if (solo_a != solo_b) return !solo_a;
+            if (batch_opt[a] != batch_opt[b]) return batch_opt[a] > batch_opt[b];
+        }
+        return weight[a] > weight[b];
+    });
     std::size_t largest = 0;
     for (const std::size_t b : todo) largest = std::max(largest, weight[b]);
     {
@@ -898,9 +959,9 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         }
         out("%s: costliest batches (calls): %s\n", m.tag.c_str(), heaviest.c_str());
     }
-    out("%s: %zu functions, %zu resumable, catch continuations in %zu functions; %zu batches (%zu KiB windows), %zu to translate on %u threads (largest %zu calls, budget %zu calls at once)\n",
+    out("%s: %zu functions, %zu resumable, catch continuations in %zu functions; %zu batches (%zu KiB windows), %zu to translate on %u threads (largest %zu calls, budget %.0f MiB at once)\n",
         m.tag.c_str(), entries.size(), info.resumable.size(), eh.by_function.size(), n_batches, batch, todo.size(), o.jobs,
-        largest, budget);
+        largest, static_cast<double>(mem_budget_bytes) / (1024.0 * 1024.0));
     if (o.progress) o.progress(m.tag, 0, todo.size());
     // B1 (`abi_contract.h`): the functions that keep the Win64 contract for nonvolatile registers,
     // so a direct call to one stores and reloads only the volatile registers. Decided over the
@@ -957,7 +1018,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
     std::mutex print_m;
     std::mutex budget_m;
     std::condition_variable budget_cv;
-    std::size_t in_flight = 0;
+    std::uint64_t in_flight_bytes = 0;
     // Calibration aid for `batch_budget.h`: with one thread and WSE_BATCH_RSS set, each batch's
     // peak RSS (VmHWM reset through /proc/self/clear_refs before it starts) is printed.
     const bool rss_log = o.jobs <= 1 && std::getenv("WSE_BATCH_RSS") != nullptr;
@@ -966,16 +1027,19 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
         disc.set_function_ranges(&m.img.functions);
         for (std::size_t i = next++; i < todo.size() && !failed; i = next++) {
             const std::size_t b = todo[i];
+            const std::uint64_t cost_bytes = batch_mem_cost[b];
             {
                 std::unique_lock<std::mutex> lock(budget_m);
-                budget_cv.wait(lock, [&] { return in_flight == 0 || in_flight + weight[b] <= budget || failed; });
-                in_flight += weight[b];
+                budget_cv.wait(lock, [&] {
+                    return in_flight_bytes == 0 || in_flight_bytes + cost_bytes <= mem_budget_bytes || failed;
+                });
+                in_flight_bytes += cost_bytes;
             }
             struct Release {
                 std::mutex& m;
                 std::condition_variable& cv;
-                std::size_t& in_flight;
-                std::size_t w;
+                std::uint64_t& in_flight;
+                std::uint64_t w;
                 ~Release() {
                     release_free_memory();
                     {
@@ -984,7 +1048,7 @@ bool translate(Image& m, const std::vector<PdbPublic>& publics, const StartupOpt
                     }
                     cv.notify_all();
                 }
-            } release{budget_m, budget_cv, in_flight, weight[b]};
+            } release{budget_m, budget_cv, in_flight_bytes, cost_bytes};
             double rss_start = 0.0;
             if (rss_log) {
                 std::ofstream("/proc/self/clear_refs") << "5";

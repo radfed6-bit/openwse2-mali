@@ -1440,11 +1440,22 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                 static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_sz);
             if (total_ram <= 4800ULL * 1024ULL * 1024ULL) {
                 o.opt = 1;
-                o.cold_opt = 1;
-                o.batch_kib = 32U;
+                o.cold_opt = 0;
+                o.batch_kib = 64U;
                 o.max_batch_rss_bytes = 512ULL * 1024ULL * 1024ULL;
+                // Low-RAM batches use ~32-90 MiB delta each (fast-cold -O0 + compact -O1 hot
+                // batches), so 2-3 worker threads stay well below Android's LMK while leaving
+                // half the CPU cores free for the system UI.
+                const unsigned hc = std::max(1U, std::thread::hardware_concurrency());
+                const unsigned low_ram_cap = std::clamp(hc / 2U, 2U, 3U);
+                if (o.jobs < 2U && hc >= 4U) {
+                    o.jobs = low_ram_cap;
+                } else if (o.jobs > low_ram_cap) {
+                    o.jobs = low_ram_cap;
+                }
                 report("low-ram translator: total RAM " + std::to_string(total_ram / (1024ULL * 1024ULL)) +
-                       " MiB <= 4800 MiB -> -O1, 32 KiB windows, 512 MiB per-batch RSS cap\n");
+                       " MiB <= 4800 MiB -> hot -O1, cold -O0 (fast GlobalISel), 64 KiB windows, 512 MiB cap, " +
+                       std::to_string(o.jobs) + " threads\n");
             }
         }
     }
@@ -1463,7 +1474,8 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
         }
     };
     report(wse::recomp::cpu::describe(wse::recomp::cpu::topology()) + "\n");
-    report(std::to_string(o.jobs) + " translation threads, -O" + std::to_string(o.opt) + ", module " + o.module +
+    report(std::to_string(o.jobs) + " translation threads, -O" + std::to_string(o.opt) + "/-O" +
+           std::to_string(o.cold_opt) + ", module " + o.module +
            (o.frame_limit == 0 ? std::string(", live run (no frame limit)\n")
                                : (", stop after " + std::to_string(o.frame_limit) + " frames\n")));
     // The shared phone target (the one a PC prepares batches for) whenever this CPU has LSE and

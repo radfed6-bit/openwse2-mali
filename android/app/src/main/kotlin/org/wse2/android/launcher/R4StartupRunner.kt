@@ -413,8 +413,14 @@ class R4StartupRunner private constructor(private val app: Application) {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val memory = android.app.ActivityManager.MemoryInfo()
         (app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
-        val fit = (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
-        val resolvedJobs = prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
+        val lowRamDevice = memory.totalMem in 1L..LOW_RAM_TOTAL_THRESHOLD_BYTES
+        val fit = if (lowRamDevice) {
+            val maxThreads = (cores / 2).coerceIn(1, 3)
+            (memory.availMem / LOW_RAM_BYTES_PER_THREAD).toInt().coerceIn(if (cores >= 4) 2 else 1, maxThreads)
+        } else {
+            (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
+        }
+        val resolvedJobs = if (lowRamDevice) fit else prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
         val resolvedCopy = if (state.useCopy && File(copyDir, "mb_warband_wse2_x64.exe").isFile) {
             copyDir.absolutePath
         } else {
@@ -578,12 +584,18 @@ class R4StartupRunner private constructor(private val app: Application) {
             resumes = 0
         }
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        // One thread per core, but no more than the free memory holds: on the PC (tools/r4_run, 2
-        // threads, 2026-11-20) translating this exe took ~1.8 GB, ~0.9 GB a thread. More threads
-        // than memory make Android swap until the run crawls, or kill the worker.
+        // One thread per core, but no more than the free memory holds. On <= 4.8 GiB phones the
+        // native translator switches to the compact low-RAM profile (fast-cold -O0 + small -O1 hot
+        // batches), which needs ~350 MiB/thread and caps at 3 threads to avoid starving Android UI.
         val memory = android.app.ActivityManager.MemoryInfo()
         (app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memory)
-        val fit = (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
+        val lowRamDevice = memory.totalMem in 1L..LOW_RAM_TOTAL_THRESHOLD_BYTES
+        val fit = if (lowRamDevice) {
+            val maxThreads = (cores / 2).coerceIn(1, 3)
+            (memory.availMem / LOW_RAM_BYTES_PER_THREAD).toInt().coerceIn(if (cores >= 4) 2 else 1, maxThreads)
+        } else {
+            (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
+        }
         jobs = prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
         if (resumed) {
             // As in `workerEnded`: half the threads, down to 1 once a death brought no new batch.
@@ -988,8 +1000,11 @@ class R4StartupRunner private constructor(private val app: Application) {
         private const val PREF_RESUMES = "resumes"
         private const val MAX_STALLS = 3
         private const val RESUME_DELAY_MS = 3000L
-        // One translation thread's memory budget: `kPerThreadBatchRssBudgetBytes` (batch_budget.h).
+        // One translation thread's memory budget: `kPerThreadBatchRssBudgetBytes` (batch_budget.h),
+        // or the tighter fast-cold budget on <= 4.8 GiB phones.
         private const val BYTES_PER_THREAD = 1500L * 1024 * 1024
+        private const val LOW_RAM_TOTAL_THRESHOLD_BYTES = 4800L * 1024 * 1024
+        private const val LOW_RAM_BYTES_PER_THREAD = 350L * 1024 * 1024
         private val BATCHES = Regex("""(\d+) batches \(""")
 
         @Volatile

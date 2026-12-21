@@ -136,6 +136,92 @@ void test_translate_small_functions(const std::string& dir) {
     dlclose(h);
 }
 
+void test_fast_cold_o0(const std::string& dir) {
+    // Verify the O(N) fast-cold -O0 pipeline (`PromotePass + DCEPass + CodeGenOptLevel::None`)
+    // matches the interpreter on both Translator and R1Translator (including `light` functions).
+    {
+        Translator tr;
+        expect(tr.init_error().empty(), "fast-cold -O0: LLVM target initializes");
+        const DecodedFunction sum = decode_function(kSumBytes.data(), kBase, kBase + kSumBytes.size());
+        const DecodedFunction smax = decode_function(kSmax.data(), kBase + 0x100, kBase + 0x100 + kSmax.size());
+        std::string err;
+        expect(tr.add_function(sum, "t_sum_o0", &err) && tr.add_function(smax, "t_smax_o0", &err),
+               "fast-cold -O0: lift synthetic functions");
+        std::vector<char> obj;
+        TranslateTimings t;
+        expect(tr.emit_object(0, obj, &t, &err) && !obj.empty(), "fast-cold -O0: emit object");
+        const std::string o = dir + "/small_o0.o";
+        const std::string so = dir + "/small_o0.so";
+        std::ofstream(o, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
+        std::string log;
+        expect(link_shared_object({o}, so, &log), "fast-cold -O0: LLD links");
+        void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+        expect(h != nullptr, "fast-cold -O0: dlopen");
+        if (h != nullptr) {
+            auto* f_sum = reinterpret_cast<GuestFn>(dlsym(h, "t_sum_o0"));
+            auto* f_smax = reinterpret_cast<GuestFn>(dlsym(h, "t_smax_o0"));
+            const std::uint8_t data[] = {10, 20, 30, 40, 255};
+            bool s1 = false;
+            bool s2 = false;
+            expect(f_sum != nullptr && call(f_sum, sum, reinterpret_cast<std::uintptr_t>(data), 5, 0, &s1) == 355 && s1,
+                   "fast-cold -O0: sum_bytes matches interpreter (registers and flags)");
+            expect(f_smax != nullptr && call(f_smax, smax, 12, static_cast<std::uint32_t>(-4), 0, &s2) == 12 && s2,
+                   "fast-cold -O0: smax matches interpreter");
+            dlclose(h);
+        }
+    }
+    {
+        constexpr std::uint64_t kImgBase = 0x600000ULL;
+        constexpr std::uint64_t kFnVa = kImgBase + 0x1000U;
+        constexpr std::uint64_t kFastVa = kImgBase + 0x1100U;
+        std::vector<std::uint8_t> img(0x2000U, 0xCCU);
+        std::memcpy(img.data() + 0x1000U, kSumBytes.data(), kSumBytes.size());
+        std::memcpy(img.data() + 0x1100U, kSmax.data(), kSmax.size());
+        const ImageView view(img.data(), kImgBase, img.size(), kImgBase + 0x1000U, kImgBase + 0x1400U);
+        const std::set<std::uint64_t> entries{kFnVa, kFastVa};
+        Discoverer disc(view);
+        ImageInfo info;
+        info.base = kImgBase;
+        R1Translator tr(info);
+        tr.set_light({kFnVa});
+        tr.declare({kFnVa, kFastVa});
+        std::string why;
+        std::string err;
+        expect(tr.lift(disc.discover(kFnVa, entries), &why) && tr.lift(disc.discover(kFastVa, entries), &why),
+               "fast-cold -O0: R1 lift light and fast-ABI functions");
+        std::vector<char> obj;
+        expect(tr.emit_object(0, obj, nullptr, &err) && !obj.empty(), "fast-cold -O0: R1 emit at -O0");
+        const std::string o = dir + "/r1_o0.o";
+        const std::string so = dir + "/r1_o0.so";
+        std::ofstream(o, std::ios::binary).write(obj.data(), static_cast<std::streamsize>(obj.size()));
+        std::string log;
+        expect(link_shared_object({o}, so, &log), "fast-cold -O0: R1 LLD links");
+        void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+        expect(h != nullptr, "fast-cold -O0: R1 dlopen");
+        if (h != nullptr) {
+            LoadedCode code;
+            code.adopt_handle(h);
+            Runtime rt;
+            rt.add_table(static_cast<const FnRow*>(code.sym("wse_fn_table")),
+                         static_cast<std::size_t>(*static_cast<const std::uint64_t*>(code.sym("wse_fn_table_count"))));
+            const std::uint8_t data[] = {3, 4, 5, 6};
+            GuestStack stack;
+            CpuState st;
+            stack.prepare(st);
+            st.gpr[1] = reinterpret_cast<std::uintptr_t>(data);
+            st.gpr[2] = 4;
+            expect(rt.run(st, kFnVa) && st.gpr[0] == 18ULL,
+                   "fast-cold -O0: R1 light function runs and returns exact result");
+            CpuState st2;
+            stack.prepare(st2);
+            st2.gpr[1] = static_cast<std::uint32_t>(-5);
+            st2.gpr[2] = 9;
+            expect(rt.run(st2, kFastVa) && st2.gpr[0] == 9ULL,
+                   "fast-cold -O0: R1 fast-ABI function runs and returns exact result");
+        }
+    }
+}
+
 // --- R1 differential corpus (`engine/tests/recomp_corpus/*_corpus.c`) ----------------------
 // Our own C, compiled by clang for Win64 into a PE at 0x140000000 (CMake). The PE is mapped at
 // its base; every export runs natively (ms_abi) and translated on the same inputs.
@@ -1496,6 +1582,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     test_translate_small_functions(dir);
+    test_fast_cold_o0(dir);
     test_discover_alias_jump_table_over_256();
     test_discover_leaf_byte_jump_table();
     test_cross_batch_direct_calls(dir);

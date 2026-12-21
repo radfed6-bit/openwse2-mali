@@ -27,6 +27,7 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -41,6 +42,8 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
+#include <llvm/Transforms/Scalar/DCE.h>
+#include <llvm/Transforms/Utils/Mem2Reg.h>
 
 #include <lld/Common/Driver.h>
 
@@ -505,6 +508,49 @@ bool optimize_and_emit_impl(llvm::Module& m, llvm::TargetMachine& tm, int opt_le
         }
         llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
         mpm.run(m, mam);
+    } else {
+        // Fast-cold O(N) cleanup before GlobalISel/FastISel (`CodeGenOptLevel::None`): promote
+        // the lifter's 39 register/flag allocas into SSA and drop unread flag computations
+        // (`ctpop` parity, `i65` carry chains, etc.). Cuts GlobalISel compile time and peak RSS
+        // dramatically while keeping cold translated code fast at runtime. Functions with giant
+        // switches (> 512 cases, e.g. resumable script dispatchers) run DCE only so `mem2reg`
+        // does not materialize tens of thousands of PHI nodes.
+        llvm::LoopAnalysisManager lam;
+        llvm::FunctionAnalysisManager fam;
+        llvm::CGSCCAnalysisManager cgam;
+        llvm::ModuleAnalysisManager mam;
+        llvm::PassBuilder pb(&tm);
+        pb.registerModuleAnalyses(mam);
+        pb.registerCGSCCAnalyses(cgam);
+        pb.registerFunctionAnalyses(fam);
+        pb.registerLoopAnalyses(lam);
+        pb.crossRegisterProxies(lam, fam, cgam, mam);
+
+        llvm::FunctionPassManager fast_fpm;
+        fast_fpm.addPass(llvm::PromotePass());
+        fast_fpm.addPass(llvm::DCEPass());
+
+        llvm::FunctionPassManager dce_fpm;
+        dce_fpm.addPass(llvm::DCEPass());
+
+        for (llvm::Function& fn : m) {
+            if (fn.isDeclaration() || fn.hasFnAttribute(llvm::Attribute::OptimizeNone)) continue;
+            bool giant_switch = false;
+            for (const llvm::BasicBlock& bb : fn) {
+                if (const auto* sw = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator())) {
+                    if (sw->getNumCases() > 512U) {
+                        giant_switch = true;
+                        break;
+                    }
+                }
+            }
+            if (giant_switch) {
+                dce_fpm.run(fn, fam);
+            } else {
+                fast_fpm.run(fn, fam);
+            }
+            fam.clear(fn, fn.getName());
+        }
     }
     if (dump_fn != nullptr) {
         llvm::errs() << "=== " << dump << " after optimization\n";

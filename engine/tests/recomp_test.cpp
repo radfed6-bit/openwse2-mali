@@ -8684,6 +8684,32 @@ void test_cpu_topology_classify() {
         expect(t.fast == V{4, 5, 6, 7} && t.slow == V{0, 1, 2, 3},
                "cpu: little cores clocked near the big ones stay slow by capacity");
     }
+    {  // Helio G99 (Galaxy A07 4G): 6 x 2.0 GHz Cortex-A55 (cap 348) + 2 x 2.2 GHz Cortex-A76 (cap 1024)
+        Topology t;
+        classify(t, {{0, 2000000}, {1, 2000000}, {2, 2000000}, {3, 2000000}, {4, 2000000}, {5, 2000000},
+                     {6, 2200000}, {7, 2200000}},
+                 34);
+        expect(t.fast == V{6, 7} && t.slow == V{0, 1, 2, 3, 4, 5} && t.max_fast_mhz == 2200U &&
+                   t.max_slow_mhz == 2000U,
+               "cpu: Helio G99 +10% big cluster splits cleanly when capacity proves big.LITTLE");
+    }
+    {  // Helio G99 via cpu_capacity directly (even if cpufreq is blocked by SELinux)
+        Topology t;
+        wse::recomp::cpu::classify_by_capacity(
+            t, {{0, 348}, {1, 348}, {2, 348}, {3, 348}, {4, 348}, {5, 348}, {6, 1024}, {7, 1024}},
+            {{0, 2000000}, {6, 2200000}});
+        expect(t.fast == V{6, 7} && t.slow == V{0, 1, 2, 3, 4, 5} && t.max_fast_mhz == 2200U &&
+                   t.max_slow_mhz == 2000U,
+               "cpu: classify_by_capacity splits Cortex-A76 from Cortex-A55");
+    }
+    {  // /proc/cpuinfo CPU part fallback when sysfs is blocked
+        Topology t;
+        wse::recomp::cpu::classify_from_cpuinfo(
+            t, "processor\t: 0\nCPU part\t: 0xd05\n\nprocessor\t: 1\nCPU part\t: 0xd05\n\n"
+               "processor\t: 6\nCPU part\t: 0xd0b\n\nprocessor\t: 7\nCPU part\t: 0xd0b\n");
+        expect(t.fast == V{6, 7} && t.slow == V{0, 1},
+               "cpu: /proc/cpuinfo fallback splits Cortex-A76 (0xd0b) from Cortex-A55 (0xd05)");
+    }
 }
 
 void test_r6_mod_controls_detector_and_icons() {
