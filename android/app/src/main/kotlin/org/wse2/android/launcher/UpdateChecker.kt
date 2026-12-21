@@ -19,9 +19,9 @@ data class AvailableUpdate(
  */
 object UpdateChecker {
     const val LATEST_RELEASE_API_URL =
-        "https://api.github.com/repos/dariusaTUFFjr/openwse2/releases/latest"
+        "https://api.github.com/repos/radfed6-bit/openwse2/releases/latest"
     const val ALLOWED_RELEASE_URL_PREFIX =
-        "https://github.com/dariusaTUFFjr/openwse2/releases/"
+        "https://github.com/radfed6-bit/openwse2/releases/"
     private const val CONNECT_TIMEOUT_MS = 5000
     private const val READ_TIMEOUT_MS = 5000
     private const val MAX_RESPONSE_BYTES = 256 * 1024
