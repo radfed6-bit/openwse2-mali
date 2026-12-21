@@ -59,6 +59,7 @@ import org.wse2.android.launcher.ControlsEditorScreen
 import org.wse2.android.launcher.ControlsInputTab
 import org.wse2.android.launcher.DetectedModCatalog
 import org.wse2.android.launcher.GamepadBindings
+import org.wse2.android.launcher.MenuSelectionMode
 import org.wse2.android.launcher.ModuleControlsPrefs
 import org.wse2.android.launcher.ModulePicturePrefs
 import org.wse2.android.launcher.ModuleProfileStore
@@ -91,6 +92,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private lateinit var editLayoutBar: LinearLayout
     private var quickOptionsOverlay: QuickOptionsOverlay? = null
     private var keyboardOverlay: InGameKeyboardOverlay? = null
+    private var screenMenuOverlay: ScreenMenuOverlay? = null
+    private var lastScreenMenuVersion: Long = -1L
     private var controlsEditorDialog: ComponentDialog? = null
     private var modKeysBannerView: View? = null
     private var modKeysBannerAutoHide: Runnable? = null
@@ -125,6 +128,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     private var showButtonLabels = false
     private var reduceMapButtonsToGestures = false
     private var tradeCtrlMode = 0
+    private var menuSelectionMode = MenuSelectionMode.PANEL
     private var gamepadDeadzone = 0.18f
     private var gamepadSensitivity = 1.0f
     private var soundVolume = 1.0f
@@ -160,6 +164,33 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 view.updatePositions(raw)
             }
             telemetryHandler.postDelayed(this, 50L)
+        }
+    }
+
+    // 20 Hz lightweight version-gated screen menu poller (Panel / Hold Preview / Radial overlays).
+    // When nothing changed in Warband's live widgets, it only compares one atomic long (~0% CPU).
+    private val screenMenuRefresher = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || R4Native.loadError != null) return
+            if (started.get()) {
+                pollScreenMenuOverlay()
+            }
+            telemetryHandler.postDelayed(this, 50L)
+        }
+    }
+
+    private fun pollScreenMenuOverlay() {
+        val overlay = screenMenuOverlay ?: return
+        val modalOpen = (quickOptionsOverlay?.isShowing == true) ||
+            (keyboardOverlay?.isShowing == true) ||
+            (::editLayoutBar.isInitialized && editLayoutBar.visibility == View.VISIBLE) ||
+            (controlsEditorDialog != null)
+        overlay.setSuppressedByModal(modalOpen)
+        val ver = R4Native.nativeGetScreenMenuVersion()
+        if (ver != lastScreenMenuVersion) {
+            lastScreenMenuVersion = ver
+            val json = R4Native.nativeGetScreenMenuStateJson()
+            overlay.applyStateJson(json)
         }
     }
 
@@ -241,6 +272,23 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
         // Optional non-touch-intercepting overlay for user-picked external PNG button icons.
         rebuildCustomIconsView()
+
+        // Native Iron & Gold overlay for B-menus, polls & battle orders (Panel / Preview / Radial).
+        screenMenuOverlay = ScreenMenuOverlay(
+            activity = this,
+            parent = root,
+            onTriggerKey = { dik ->
+                if (R4Native.loadError == null) {
+                    R4Native.nativeTriggerScreenMenuKey(dik)
+                    if (hapticsEnabled) triggerHapticPulse(14, 70)
+                }
+            },
+            onExpandedChanged = { expanded ->
+                if (R4Native.loadError == null) {
+                    R4Native.nativeSetNativeMenuOverlayExpanded(expanded)
+                }
+            }
+        ).also { it.setMode(menuSelectionMode) }
 
         var lastInsets: WindowInsets? = null
         fun updateSafeArea(v: View, insets: WindowInsets?) {
@@ -504,6 +552,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         releaseMousePointerCapture(releaseButtons = true)
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
+        telemetryHandler.removeCallbacks(screenMenuRefresher)
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeSetPaused(true)
         }
@@ -518,6 +567,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             telemetryHandler.removeCallbacks(customIconsRefresher)
             telemetryHandler.postDelayed(customIconsRefresher, 50L)
         }
+        telemetryHandler.removeCallbacks(screenMenuRefresher)
+        telemetryHandler.postDelayed(screenMenuRefresher, 50L)
         // The controls editor keeps the game paused until it closes (the image picker resumes us).
         if (started.get() && R4Native.loadError == null && controlsEditorDialog == null) {
             R4Native.nativeSetPaused(false)
@@ -1376,6 +1427,16 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 override var tradeCtrlMode: Int
                     get() = this@RecompGameActivity.tradeCtrlMode
                     set(value) { this@RecompGameActivity.tradeCtrlMode = value }
+                override var menuSelectionMode: Int
+                    get() = this@RecompGameActivity.menuSelectionMode
+                    set(value) {
+                        this@RecompGameActivity.menuSelectionMode = MenuSelectionMode.clamp(value)
+                        this@RecompGameActivity.screenMenuOverlay?.setMode(this@RecompGameActivity.menuSelectionMode)
+                        getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
+                            .edit()
+                            .putInt("menu_selection_mode", this@RecompGameActivity.menuSelectionMode)
+                            .apply()
+                    }
                 override var gamepadSensitivity: Float
                     get() = this@RecompGameActivity.gamepadSensitivity
                     set(value) { this@RecompGameActivity.gamepadSensitivity = value }
@@ -1648,7 +1709,14 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             hapticsEnabled = sp.getBoolean("hapticsEnabled", true),
             hapticWhenHit = sp.getBoolean("hapticWhenHit", true),
             hapticWhenDealing = sp.getBoolean("hapticWhenDealing", true),
-            hapticStrength = sp.getInt("hapticStrength", 60).coerceIn(10, 100)
+            hapticStrength = sp.getInt("hapticStrength", 60).coerceIn(10, 100),
+            menuSelectionMode = MenuSelectionMode.clamp(
+                intent.getIntExtra(
+                    EXTRA_MENU_SELECTION_MODE,
+                    getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
+                        .getInt("menu_selection_mode", MenuSelectionMode.PANEL)
+                )
+            )
         )
         val c = ModuleProfileStore.loadControlsPrefs(filesDir, activeModule, fallbackControls)
         touchOpacity = c.touchOpacity
@@ -1660,6 +1728,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         showButtonLabels = c.showButtonLabels
         reduceMapButtonsToGestures = c.reduceMapButtonsToGestures
         tradeCtrlMode = c.tradeCtrlMode
+        menuSelectionMode = MenuSelectionMode.clamp(c.menuSelectionMode)
         gamepadDeadzone = c.gamepadDeadzone
         gamepadSensitivity = c.gamepadSensitivity
         fpsPillCompact = c.fpsPillCompact
@@ -1715,6 +1784,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 showButtonLabels = showButtonLabels,
                 reduceMapButtonsToGestures = reduceMapButtonsToGestures,
                 tradeCtrlMode = tradeCtrlMode,
+                menuSelectionMode = MenuSelectionMode.clamp(menuSelectionMode),
                 gamepadDeadzone = gamepadDeadzone,
                 gamepadSensitivity = gamepadSensitivity,
                 fpsPillCompact = fpsPillCompact,
@@ -1778,6 +1848,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             showButtonLabels, reduceMapButtonsToGestures, tradeCtrlMode,
             true, gamepadDeadzone, gamepadSensitivity  // a connected controller is always used
         )
+        R4Native.nativeSetMenuSelectionMode(MenuSelectionMode.clamp(menuSelectionMode))
+        screenMenuOverlay?.setMode(MenuSelectionMode.clamp(menuSelectionMode))
         R4Native.nativeSetGamepadBindings(GamepadBindings.load(filesDir, activeModule).toNativeSpec())
         R4Native.nativeSetAudioConfig(
             soundVolume, hapticsEnabled, hapticWhenHit, hapticWhenDealing, hapticStrength
@@ -1838,6 +1910,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             telemetryHandler.removeCallbacks(customIconsRefresher)
             telemetryHandler.postDelayed(customIconsRefresher, 100L)
         }
+        telemetryHandler.removeCallbacks(screenMenuRefresher)
+        telemetryHandler.postDelayed(screenMenuRefresher, 100L)
         telemetryHandler.postDelayed(batterySampler, 5_000L)
 
         val hudListener = object : R4Native.HudListener {
@@ -1859,6 +1933,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                         }
                     }
                     "mod_controls_detected" -> onModControlsDetected()
+                    "menu_preview_update" -> runOnUiThread {
+                        if (!isFinishing && !isDestroyed && R4Native.loadError == null) {
+                            pollScreenMenuOverlay()
+                        }
+                    }
                     "first_frame" -> {
                         if (firstFrameShown.compareAndSet(false, true)) {
                             runOnUiThread {
@@ -2249,6 +2328,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_RECORD_PGO_PROFILE = "wse.recomp.record_pgo_profile"
         const val EXTRA_SHOW_FPS_OVERLAY = "wse.recomp.show_fps_overlay"
         const val EXTRA_PRESENT_MODE = "wse.recomp.present_mode"
+        const val EXTRA_MENU_SELECTION_MODE = "wse.recomp.menu_selection_mode"
         private val PREP_PROGRESS_RE = Regex("""(\d+)\s+of\s+(\d+)""")
     }
 }

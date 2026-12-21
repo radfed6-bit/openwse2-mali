@@ -536,4 +536,28 @@ class Wave2To4UnitTest {
         assertTrue(edited.contains("# mod comment\r\n"))
         assertTrue(edited.contains("custom_mod_flag = 7\r\n"))
     }
+
+    @Test
+    fun moduleControlsPrefs_persistsMenuSelectionModeAcrossAllFourFormats() {
+        val filesDir = tmp.newFolder("menu_mode_prefs")
+        for (mode in listOf(
+            MenuSelectionMode.DIRECT,
+            MenuSelectionMode.PANEL,
+            MenuSelectionMode.PREVIEW,
+            MenuSelectionMode.RADIAL
+        )) {
+            assertTrue(
+                ModuleProfileStore.saveControlsPrefs(
+                    filesDir,
+                    "Napoleonic Wars",
+                    ModuleControlsPrefs(menuSelectionMode = mode)
+                )
+            )
+            val loaded = ModuleProfileStore.loadControlsPrefs(filesDir, "Napoleonic Wars")
+            assertEquals(mode, loaded.menuSelectionMode)
+        }
+        assertEquals(MenuSelectionMode.PANEL, MenuSelectionMode.clamp(-5))
+        assertEquals(MenuSelectionMode.PANEL, MenuSelectionMode.clamp(99))
+        assertEquals(4, MenuSelectionMode.UI_ORDER.toSet().size)
+    }
 }

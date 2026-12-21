@@ -3,8 +3,12 @@ package org.wse2.android
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -14,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -32,8 +37,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import org.json.JSONObject
+import org.wse2.android.launcher.MenuSelectionMode
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Minimalistic Iron & Gold in-game overlays for `:recomp` (`RecompGameActivity`).
@@ -343,6 +355,7 @@ internal class QuickOptionsOverlay(
         var showButtonLabels: Boolean
         var reduceMapButtonsToGestures: Boolean
         var tradeCtrlMode: Int
+        var menuSelectionMode: Int
         var gamepadSensitivity: Float
         var soundVolume: Float
         var hapticsEnabled: Boolean
@@ -552,6 +565,27 @@ internal class QuickOptionsOverlay(
             addView(
                 s.switchRow(activity.getString(R.string.overlay_hold_to_zoom), initial = callbacks.aimHold) {
                     callbacks.aimHold = it
+                    callbacks.onControlsChanged()
+                }
+            )
+            addView(s.divider())
+            val menuFormatLabels = listOf(
+                activity.getString(R.string.settings_menu_format_panel),
+                activity.getString(R.string.settings_menu_format_preview),
+                activity.getString(R.string.settings_menu_format_radial),
+                activity.getString(R.string.settings_menu_format_direct)
+            )
+            val menuFormatIdx = MenuSelectionMode.UI_ORDER
+                .indexOf(MenuSelectionMode.clamp(callbacks.menuSelectionMode))
+                .coerceAtLeast(0)
+            addView(
+                s.chipGroup(
+                    title = activity.getString(R.string.settings_menu_format_title),
+                    options = menuFormatLabels,
+                    selectedIndex = menuFormatIdx,
+                    valueReadout = { idx -> menuFormatLabels[idx] }
+                ) { idx ->
+                    callbacks.menuSelectionMode = MenuSelectionMode.UI_ORDER[idx]
                     callbacks.onControlsChanged()
                 }
             )
@@ -1235,5 +1269,761 @@ internal class InGameKeyboardOverlay(
         rootView = null
         parent.removeView(v)
         onDismissed()
+    }
+}
+
+internal data class ScreenMenuEntry(
+    val dik: Int,
+    val badge: String,
+    val label: String,
+    val isNativeOrder: Boolean
+)
+
+internal data class ScreenMenuPreviewState(
+    val active: Boolean = false,
+    val canceled: Boolean = false,
+    val index: Int = -1,
+    val total: Int = 0,
+    val dik: Int = 0,
+    val badge: String = "",
+    val label: String = ""
+)
+
+/**
+ * Custom anti-aliased Iron & Gold radial wedge wheel for live Warband B-menus, polls and orders
+ * (`MenuSelectionMode.RADIAL`). Supports up to 8 wedges per page with center page-flip/collapse
+ * and both direct tap and touch-drag-release selection.
+ */
+internal class RadialMenuWheelView(
+    context: Context,
+    private val s: InGameStyle,
+    private val onHoverChanged: (ScreenMenuEntry?) -> Unit,
+    private val onSelectItem: (ScreenMenuEntry) -> Unit,
+    private val onCollapse: () -> Unit
+) : View(context) {
+
+    private var allItems: List<ScreenMenuEntry> = emptyList()
+    private var currentPage: Int = 0
+    private var hoveredIndex: Int = -1  // >=0 wedge on current page, -2 center hub, -1 none
+    private var lastTouchDownInCenter: Boolean = false
+
+    private val bgFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xE614171E.toInt()
+    }
+    private val activeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x6EC8A45D.toInt()
+    }
+    private val centerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xF2191D26.toInt()
+    }
+    private val centerActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x4EC8A45D.toInt()
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = s.dp(1).coerceAtLeast(2).toFloat()
+        color = 0x99404756.toInt()
+    }
+    private val activeArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = s.dp(3).toFloat()
+        color = s.gold
+    }
+    private val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = s.dp(2).toFloat()
+        color = 0xAAC8A45D.toInt()
+    }
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = s.goldText
+        typeface = s.manropeBold
+        textAlign = Paint.Align.CENTER
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12.5f, resources.displayMetrics)
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = s.textPrimary
+        typeface = s.manropeBold
+        textAlign = Paint.Align.CENTER
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
+    }
+    private val centerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = s.goldText
+        typeface = s.manropeBold
+        textAlign = Paint.Align.CENTER
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+    }
+
+    private val outerRect = RectF()
+    private val innerRect = RectF()
+    private val wedgePath = Path()
+
+    private val pageSize = 8
+
+    fun setItems(items: List<ScreenMenuEntry>) {
+        val pageCount = ((items.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+        allItems = items
+        if (currentPage >= pageCount) currentPage = 0
+        hoveredIndex = -1
+        onHoverChanged(null)
+        invalidate()
+    }
+
+    private fun pageCount(): Int = ((allItems.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+
+    private fun visiblePageItems(): List<ScreenMenuEntry> {
+        if (allItems.isEmpty()) return emptyList()
+        val start = (currentPage * pageSize).coerceAtMost(allItems.size - 1)
+        val end = (start + pageSize).coerceAtMost(allItems.size)
+        return allItems.subList(start, end)
+    }
+
+    private fun startAngleForCount(count: Int): Float =
+        if (count == 2) 90f else (-90f - 180f / count)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val items = visiblePageItems()
+        val count = items.size
+        if (count == 0) return
+
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val outerR = min(width, height) * 0.47f
+        val innerR = outerR * 0.30f
+        if (outerR <= innerR + 4f) return
+
+        outerRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+        innerRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+
+        // Base dark iron disc
+        canvas.drawCircle(cx, cy, outerR, bgFillPaint)
+
+        val sweep = 360f / count
+        val start0 = startAngleForCount(count)
+
+        for (i in 0 until count) {
+            val a0 = start0 + i * sweep
+            val isHi = (i == hoveredIndex)
+            if (isHi) {
+                wedgePath.reset()
+                wedgePath.arcTo(outerRect, a0, sweep, false)
+                wedgePath.arcTo(innerRect, a0 + sweep, -sweep, false)
+                wedgePath.close()
+                canvas.drawPath(wedgePath, activeFillPaint)
+                canvas.drawArc(outerRect, a0 + 1.5f, sweep - 3f, false, activeArcPaint)
+            }
+            // Radial divider line
+            if (count > 1) {
+                val rad = a0 * PI / 180.0
+                val cosA = cos(rad).toFloat()
+                val sinA = sin(rad).toFloat()
+                canvas.drawLine(
+                    cx + cosA * innerR, cy + sinA * innerR,
+                    cx + cosA * outerR, cy + sinA * outerR,
+                    borderPaint
+                )
+            }
+
+            // Sector content (badge + ellipsized label)
+            val midDeg = a0 + sweep * 0.5f
+            val midRad = midDeg * PI / 180.0
+            val textR = innerR + (outerR - innerR) * 0.54f
+            val tx = cx + cos(midRad).toFloat() * textR
+            val ty = cy + sin(midRad).toFloat() * textR
+
+            val item = items[i]
+            val maxChars = when {
+                count <= 2 -> 14
+                count <= 4 -> 11
+                count <= 6 -> 9
+                else -> 7
+            }
+            val shortLabel = item.label.trim().let {
+                if (it.length > maxChars) it.substring(0, (maxChars - 1).coerceAtLeast(1)) + "…" else it
+            }
+            val badgeText = item.badge.ifBlank { "${i + 1}" }
+            if (shortLabel.isNotBlank() && !shortLabel.equals(badgeText, ignoreCase = true)) {
+                canvas.drawText(badgeText, tx, ty - s.dp(3), badgePaint)
+                canvas.drawText(shortLabel, tx, ty + s.dp(11), labelPaint)
+            } else {
+                canvas.drawText(badgeText, tx, ty + s.dp(4), badgePaint)
+            }
+        }
+
+        // Outer metallic rim & center hub
+        canvas.drawCircle(cx, cy, outerR, outerRingPaint)
+        canvas.drawCircle(cx, cy, innerR, if (hoveredIndex == -2) centerActivePaint else centerFillPaint)
+        canvas.drawCircle(cx, cy, innerR, outerRingPaint)
+
+        val pages = pageCount()
+        val hubLabel = if (pages > 1) {
+            context.getString(R.string.screen_menu_radial_page, currentPage + 1, pages)
+        } else {
+            "✕"
+        }
+        val fm = centerTextPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(hubLabel, cx, baseline, centerTextPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val items = visiblePageItems()
+        if (items.isEmpty()) return false
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val outerR = min(width, height) * 0.47f
+        val innerR = outerR * 0.30f
+        val dx = event.x - cx
+        val dy = event.y - cy
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+
+        fun resolveIndex(): Int {
+            if (dist <= innerR) return -2
+            if (dist > outerR * 1.18f) return -1
+            val count = items.size
+            val sweep = 360f / count
+            val start0 = startAngleForCount(count)
+            var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            var rel = (deg - start0) % 360f
+            if (rel < 0f) rel += 360f
+            return (rel / sweep).toInt().coerceIn(0, count - 1)
+        }
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (dist > outerR * 1.06f) return false  // Let outside taps reach game camera
+                val idx = resolveIndex()
+                lastTouchDownInCenter = (idx == -2)
+                if (hoveredIndex != idx) {
+                    hoveredIndex = idx
+                    onHoverChanged(items.getOrNull(idx))
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = resolveIndex()
+                if (hoveredIndex != idx) {
+                    hoveredIndex = idx
+                    onHoverChanged(items.getOrNull(idx))
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val idx = hoveredIndex
+                hoveredIndex = -1
+                onHoverChanged(null)
+                invalidate()
+                if (idx >= 0 && idx < items.size) {
+                    onSelectItem(items[idx])
+                } else if (idx == -2 && lastTouchDownInCenter) {
+                    if (pageCount() > 1) {
+                        currentPage = (currentPage + 1) % pageCount()
+                        invalidate()
+                    } else {
+                        onCollapse()
+                    }
+                }
+                lastTouchDownInCenter = false
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                hoveredIndex = -1
+                lastTouchDownInCenter = false
+                onHoverChanged(null)
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+}
+
+/**
+ * Pure Android View overlay implementing all 4 on-screen B-menu / battle order selection formats:
+ * - `MenuSelectionMode.DIRECT`  (0): Hidden (original direct tap on game text rows).
+ * - `MenuSelectionMode.PANEL`   (1): Large scrollable Iron & Gold mobile list card with flip & collapse.
+ * - `MenuSelectionMode.PREVIEW` (2): Non-intercepting top-center magnifier preview banner for hold-and-slide.
+ * - `MenuSelectionMode.RADIAL`  (3): Large touch radial wheel with pagination, live hover label & collapse.
+ */
+internal class ScreenMenuOverlay(
+    private val activity: Activity,
+    private val parent: FrameLayout,
+    private val onTriggerKey: (Int) -> Unit,
+    private val onExpandedChanged: (Boolean) -> Unit
+) {
+    private val s = InGameStyle(activity)
+    private var mode: Int = MenuSelectionMode.PANEL
+    private var suppressedByModal: Boolean = false
+    private var userCollapsed: Boolean = false
+    private var dockRight: Boolean = false
+    private var lastExpandedReported: Boolean = false
+    private var currentItems: List<ScreenMenuEntry> = emptyList()
+    private var currentPreview: ScreenMenuPreviewState = ScreenMenuPreviewState()
+    private var lastItemsSignature: String = ""
+
+    // Root container sits above the game surface and below pause/keyboard overlays.
+    private val host = FrameLayout(activity).apply {
+        isClickable = false
+        isFocusable = false
+    }
+
+    // Mode 1: Large Panel Card + Collapsed Chip
+    private var panelCard: LinearLayout? = null
+    private var panelTitleTv: TextView? = null
+    private var panelListBox: LinearLayout? = null
+    private var collapsedChip: TextView? = null
+
+    // Mode 2: Hold-and-Slide Top Preview Banner (non-touch-intercepting)
+    private var previewBanner: LinearLayout? = null
+    private var previewBadgeTv: TextView? = null
+    private var previewLabelTv: TextView? = null
+    private var previewCounterTv: TextView? = null
+    private var previewHintTv: TextView? = null
+
+    // Mode 3: Radial Wheel Container
+    private var radialBox: LinearLayout? = null
+    private var radialHeaderLabelTv: TextView? = null
+    private var radialWheel: RadialMenuWheelView? = null
+
+    init {
+        val insertIdx = (parent.childCount).coerceAtLeast(0)
+        parent.addView(
+            host,
+            insertIdx,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        buildViews()
+        refreshVisibility()
+    }
+
+    fun setMode(newMode: Int) {
+        val clamped = MenuSelectionMode.clamp(newMode)
+        if (mode != clamped) {
+            mode = clamped
+            userCollapsed = false
+            rebuildActiveContent()
+            refreshVisibility()
+        }
+    }
+
+    fun setSuppressedByModal(suppressed: Boolean) {
+        if (suppressedByModal != suppressed) {
+            suppressedByModal = suppressed
+            refreshVisibility()
+        }
+    }
+
+    fun applyStateJson(jsonStr: String) {
+        if (jsonStr.isBlank()) return
+        try {
+            val root = JSONObject(jsonStr)
+            mode = MenuSelectionMode.clamp(root.optInt("mode", mode))
+            val arr = root.optJSONArray("items")
+            val nextItems = ArrayList<ScreenMenuEntry>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val dik = o.optInt("dik", 0)
+                    if (dik <= 0 || dik >= 256) continue
+                    val badge = o.optString("badge", "")
+                    val label = o.optString("label", "").ifBlank { badge }
+                    val ord = o.optBoolean("ord", false)
+                    nextItems.add(ScreenMenuEntry(dik = dik, badge = badge, label = label, isNativeOrder = ord))
+                }
+            }
+            val pObj = root.optJSONObject("preview")
+            val nextPreview = if (pObj != null) {
+                ScreenMenuPreviewState(
+                    active = pObj.optBoolean("active", false),
+                    canceled = pObj.optBoolean("canceled", false),
+                    index = pObj.optInt("index", -1),
+                    total = pObj.optInt("total", 0),
+                    dik = pObj.optInt("dik", 0),
+                    badge = pObj.optString("badge", ""),
+                    label = pObj.optString("label", "")
+                )
+            } else {
+                ScreenMenuPreviewState()
+            }
+
+            val nextSig = buildString {
+                for (it in nextItems) {
+                    append(it.dik).append(':').append(it.badge).append(':').append(it.label).append('|')
+                }
+            }
+            val itemsChanged = (nextSig != lastItemsSignature)
+            if (nextItems.isEmpty()) {
+                userCollapsed = false
+            }
+            currentItems = nextItems
+            currentPreview = nextPreview
+            if (itemsChanged) {
+                lastItemsSignature = nextSig
+                rebuildActiveContent()
+            }
+            updatePreviewBanner()
+            refreshVisibility()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun destroy() {
+        reportExpanded(false)
+        parent.removeView(host)
+    }
+
+    private fun buildViews() {
+        val dm = activity.resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(s.dp(320))
+        val screenH = dm.heightPixels.coerceAtLeast(s.dp(240))
+
+        // --- Mode 1: Large Mobile Panel ---
+        val panelW = min(s.dp(296), (screenW * 0.40f).roundToInt()).coerceAtLeast(s.dp(220))
+        val panelMaxH = (screenH * 0.56f).roundToInt().coerceAtLeast(s.dp(170))
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = s.rounded(0xE813161D.toInt(), 14, 0x99C8A45D.toInt(), 1)
+            setPadding(s.dp(10), s.dp(8), s.dp(10), s.dp(8))
+            isClickable = true
+            visibility = View.GONE
+        }
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(s.dp(2), 0, 0, s.dp(6))
+        }
+        val titleTv = s.label("", 12.5f, s.goldText, s.cinzel)
+        panelTitleTv = titleTv
+        header.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val flipBtn = s.pillButton("⇄", sp = 12f, padH = 8, padV = 3) {
+            dockRight = !dockRight
+            applyDockGravity()
+        }
+        val minBtn = s.pillButton("—", sp = 12f, padH = 9, padV = 3) {
+            userCollapsed = true
+            refreshVisibility()
+        }
+        header.addView(flipBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = s.dp(5)
+        })
+        header.addView(minBtn)
+        card.addView(header)
+
+        val listBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        panelListBox = listBox
+        val scroll = object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(panelMaxH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(listBox, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        panelCard = card
+        host.addView(card, FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.WRAP_CONTENT))
+
+        // Collapsed Floating Chip (used by Panel & Radial modes when minimized)
+        val chip = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = s.manropeBold
+            setTextColor(s.goldText)
+            background = s.rounded(0xE8171B24.toInt(), 18, s.gold, 1)
+            setPadding(s.dp(14), s.dp(8), s.dp(14), s.dp(8))
+            visibility = View.GONE
+            setOnClickListener {
+                userCollapsed = false
+                refreshVisibility()
+            }
+        }
+        collapsedChip = chip
+        host.addView(chip, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        applyDockGravity()
+
+        // --- Mode 2: Hold-and-Slide Floating Top Preview Banner ---
+        val banner = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = s.rounded(0xF0151820.toInt(), 14, s.gold, 2)
+            setPadding(s.dp(16), s.dp(10), s.dp(16), s.dp(9))
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pBadge = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = s.manropeBold
+            setTextColor(s.onGold)
+            gravity = Gravity.CENTER
+            minWidth = s.dp(34)
+            background = s.rounded(s.gold, 7)
+            setPadding(s.dp(8), s.dp(3), s.dp(8), s.dp(3))
+        }
+        val pLabel = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            typeface = s.manropeBold
+            setTextColor(s.textPrimary)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = min(s.dp(420), (screenW * 0.58f).roundToInt())
+        }
+        val pCounter = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = s.manropeBold
+            setTextColor(s.goldText)
+        }
+        topRow.addView(pBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = s.dp(10)
+        })
+        topRow.addView(pLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = s.dp(10)
+        })
+        topRow.addView(pCounter)
+        val pHint = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = s.manrope
+            setTextColor(s.textMuted)
+            setPadding(0, s.dp(3), 0, 0)
+        }
+        banner.addView(topRow)
+        banner.addView(pHint)
+        previewBadgeTv = pBadge
+        previewLabelTv = pLabel
+        previewCounterTv = pCounter
+        previewHintTv = pHint
+        previewBanner = banner
+        host.addView(
+            banner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = s.dp(12)
+            }
+        )
+
+        // --- Mode 3: Large Touch Radial Wheel ---
+        val wheelSize = min(s.dp(264), (screenH * 0.72f).roundToInt()).coerceAtLeast(s.dp(200))
+        val rBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        val rBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = s.rounded(0xE8151820.toInt(), 12, 0x99C8A45D.toInt(), 1)
+            setPadding(s.dp(10), s.dp(5), s.dp(6), s.dp(5))
+        }
+        val rLabel = TextView(activity).apply {
+            text = activity.getString(R.string.screen_menu_radial_hint)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = s.manropeBold
+            setTextColor(s.goldText)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = wheelSize - s.dp(54)
+        }
+        val rMinBtn = s.pillButton("—", sp = 11.5f, padH = 8, padV = 2) {
+            userCollapsed = true
+            refreshVisibility()
+        }
+        rBar.addView(rLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = s.dp(8)
+        })
+        rBar.addView(rMinBtn)
+        val wheel = RadialMenuWheelView(
+            context = activity,
+            s = s,
+            onHoverChanged = { hovered ->
+                rLabel.text = if (hovered != null) {
+                    "[${hovered.badge}] ${hovered.label}"
+                } else {
+                    activity.getString(R.string.screen_menu_radial_hint)
+                }
+            },
+            onSelectItem = { chosen ->
+                onTriggerKey(chosen.dik)
+            },
+            onCollapse = {
+                userCollapsed = true
+                refreshVisibility()
+            }
+        )
+        rBox.addView(rBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = s.dp(6)
+        })
+        rBox.addView(wheel, LinearLayout.LayoutParams(wheelSize, wheelSize))
+        radialHeaderLabelTv = rLabel
+        radialWheel = wheel
+        radialBox = rBox
+        host.addView(
+            rBox,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply {
+                marginEnd = s.dp(18)
+            }
+        )
+    }
+
+    private fun applyDockGravity() {
+        val g = Gravity.TOP or (if (dockRight) Gravity.END else Gravity.START)
+        (panelCard?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.gravity = g
+            lp.topMargin = s.dp(52)
+            lp.marginStart = if (dockRight) 0 else s.dp(10)
+            lp.marginEnd = if (dockRight) s.dp(10) else 0
+            panelCard?.layoutParams = lp
+        }
+        (collapsedChip?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.gravity = g
+            lp.topMargin = s.dp(52)
+            lp.marginStart = if (dockRight) 0 else s.dp(10)
+            lp.marginEnd = if (dockRight) s.dp(10) else 0
+            collapsedChip?.layoutParams = lp
+        }
+    }
+
+    private fun rebuildActiveContent() {
+        val items = currentItems
+        val hasOrders = items.any { it.isNativeOrder }
+        panelTitleTv?.text = if (hasOrders) {
+            activity.getString(R.string.screen_menu_orders_title)
+        } else {
+            activity.getString(R.string.screen_menu_generic_title, items.size)
+        }
+        collapsedChip?.text = if (mode == MenuSelectionMode.RADIAL) {
+            activity.getString(R.string.screen_menu_radial_chip_label, items.size)
+        } else {
+            activity.getString(R.string.screen_menu_chip_label, items.size)
+        }
+
+        val box = panelListBox
+        if (box != null) {
+            box.removeAllViews()
+            items.forEachIndexed { idx, entry ->
+                val idleBg = s.rounded(s.bgSurface, 10, s.border, 1)
+                val pressBg = s.rounded(s.bgGoldTint, 10, s.gold, 1)
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = s.dp(46)
+                    background = idleBg
+                    setPadding(s.dp(10), s.dp(7), s.dp(10), s.dp(7))
+                    isClickable = true
+                    setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> v.background = pressBg
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.background = idleBg
+                        }
+                        false
+                    }
+                    setOnClickListener {
+                        onTriggerKey(entry.dik)
+                    }
+                }
+                val badgeTv = TextView(activity).apply {
+                    text = entry.badge.ifBlank { "${idx + 1}" }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = s.manropeBold
+                    setTextColor(s.goldText)
+                    gravity = Gravity.CENTER
+                    minWidth = s.dp(34)
+                    background = s.rounded(s.bgGoldTint, 7, 0x88C8A45D.toInt(), 1)
+                    setPadding(s.dp(6), s.dp(4), s.dp(6), s.dp(4))
+                }
+                val labelTv = TextView(activity).apply {
+                    text = entry.label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = s.manropeBold
+                    setTextColor(s.textPrimary)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                row.addView(
+                    badgeTv,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = s.dp(10)
+                    }
+                )
+                row.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                box.addView(
+                    row,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        if (idx > 0) topMargin = s.dp(5)
+                    }
+                )
+            }
+        }
+        radialWheel?.setItems(items)
+        radialHeaderLabelTv?.text = activity.getString(R.string.screen_menu_radial_hint)
+    }
+
+    private fun updatePreviewBanner() {
+        val b = previewBanner ?: return
+        val p = currentPreview
+        val show = !suppressedByModal && mode == MenuSelectionMode.PREVIEW && p.active && p.total > 0
+        if (!show) {
+            b.visibility = View.GONE
+            return
+        }
+        previewBadgeTv?.text = p.badge.ifBlank { "${p.index + 1}" }
+        previewLabelTv?.text = p.label.ifBlank { p.badge }
+        previewCounterTv?.text = "${(p.index + 1).coerceAtLeast(1)} / ${p.total}"
+        if (p.canceled) {
+            b.background = s.rounded(0xF0241416.toInt(), 14, s.dangerBorder, 2)
+            previewHintTv?.text = activity.getString(R.string.screen_menu_preview_canceled)
+            previewHintTv?.setTextColor(s.dangerText)
+        } else {
+            b.background = s.rounded(0xF0151820.toInt(), 14, s.gold, 2)
+            previewHintTv?.text = activity.getString(R.string.screen_menu_preview_hint)
+            previewHintTv?.setTextColor(s.textMuted)
+        }
+        b.visibility = View.VISIBLE
+    }
+
+    private fun refreshVisibility() {
+        val hasItems = !suppressedByModal && currentItems.isNotEmpty()
+        val showPanel = hasItems && mode == MenuSelectionMode.PANEL && !userCollapsed
+        val showRadial = hasItems && mode == MenuSelectionMode.RADIAL && !userCollapsed
+        val showChip = hasItems && (mode == MenuSelectionMode.PANEL || mode == MenuSelectionMode.RADIAL) && userCollapsed
+
+        panelCard?.visibility = if (showPanel) View.VISIBLE else View.GONE
+        radialBox?.visibility = if (showRadial) View.VISIBLE else View.GONE
+        collapsedChip?.visibility = if (showChip) View.VISIBLE else View.GONE
+        updatePreviewBanner()
+
+        reportExpanded(showPanel || showRadial)
+    }
+
+    private fun reportExpanded(expanded: Boolean) {
+        if (lastExpandedReported != expanded) {
+            lastExpandedReported = expanded
+            onExpandedChanged(expanded)
+        }
     }
 }

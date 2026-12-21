@@ -11500,6 +11500,94 @@ int run_recomp_suite(const char* fixture_path) {
             expect(tap_fired && drag_looked && geo_ok && num1_ok,
                    "Screen menu tap hub: clean tap triggers key without look drift, drag looks cleanly, and Orders exposes 1-0 keypad");
         }
+
+        // 6. v0.1.18: CP1251 UTF-8 label decoding, JSON export, Hold-Preview scrub & Panel/Radial modes
+        {
+            using namespace wse::recomp::shim;
+            namespace dik = wse::recomp::shim::dik;
+
+            // CP1251 "1. Привет" -> UTF-8 "1. Привет"
+            const char cp1251_line[] = "1. \xCF\xF0\xE8\xE2\xE5\xF2";
+            const std::string decoded = normalize_warband_utf8(cp1251_line);
+            expect(decoded == "1. \xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82",
+                   "Menu UTF-8: decodes Windows-1251 Cyrillic server strings into valid UTF-8");
+
+            std::vector<ScreenMenuItem> rus_items;
+            extract_menu_hotkeys_from_widget(
+                cp1251_line, 0.04F, 0.40F, 0.0F, 0.0F, 0.45F, 0.04F, 0.02F, 0.02F, 0U, 0.75F,
+                false, true, false, 0U, {}, rus_items);
+            expect(rus_items.size() == 1U && rus_items[0].dik_code == dik::k1 &&
+                       rus_items[0].label == "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82",
+                   "Menu UTF-8: extracts clean Cyrillic option label without duplicate leading key");
+
+            // Mode 2 (preview): magnetic hit near menu, vertical slide changes item, release triggers key,
+            // horizontal pull cancels without firing key or rotating camera.
+            RecompInputHub phub;
+            phub.set_screen_size(1600, 720);
+            phub.on_show_cursor(false);
+            phub.set_inferred_scene(TouchScene::battle);
+            phub.set_menu_selection_mode(menu_selection_mode::kPreview);
+            int preview_notifs = 0;
+            phub.set_ui_action_sink([&](std::string_view act) {
+                if (act == "menu_preview_update") ++preview_notifs;
+            });
+
+            ScreenMenuItem row0{};
+            row0.nx0 = 0.04F; row0.ny0 = 0.20F; row0.nx1 = 0.30F; row0.ny1 = 0.25F;
+            row0.dik_code = dik::k1; row0.key_badge = "1"; row0.label = "Heal";
+            ScreenMenuItem row1{};
+            row1.nx0 = 0.04F; row1.ny0 = 0.26F; row1.nx1 = 0.30F; row1.ny1 = 0.31F;
+            row1.dik_code = dik::k2; row1.key_badge = "2"; row1.label = "Fix Bayonets";
+            phub.set_screen_menu_items({row0, row1});
+
+            // Touch slightly to the right of row0 (within magnetic halo) -> activates preview on row0,
+            // slide vertically down to row1 -> updates preview to row1, release -> triggers DIK_2.
+            std::uint8_t mstate[20]{};
+            phub.fill_dinput_mouse_state(mstate, sizeof(mstate));
+            phub.on_touch_event(71, 0, 0.33F * 1600.0F, 0.225F * 720.0F);
+            const auto p0 = phub.active_menu_preview_snapshot();
+            phub.on_touch_event(71, 2, 0.33F * 1600.0F, 0.285F * 720.0F);
+            const auto p1 = phub.active_menu_preview_snapshot();
+            const std::string json = phub.screen_menu_state_json();
+            phub.on_touch_event(71, 1, 0.33F * 1600.0F, 0.285F * 720.0F);
+            phub.tick_frame();
+            std::uint8_t ks[256]{};
+            phub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            phub.fill_dinput_mouse_state(mstate, sizeof(mstate));
+            std::int32_t scrub_mdx = 0;
+            std::memcpy(&scrub_mdx, mstate, sizeof(scrub_mdx));
+            const bool scrub_ok = (p0.active && p0.index == 0 && p1.active && p1.index == 1 &&
+                                   !p1.canceled && ks[dik::k2] == 0x80U && scrub_mdx == 0 &&
+                                   preview_notifs >= 2 && json.find("Fix Bayonets") != std::string::npos);
+            for (int f = 0; f < 5; ++f) phub.tick_frame();
+
+            // Swipe horizontally past cancel threshold -> cancels preview and fires NO key on lift.
+            phub.on_touch_event(72, 0, 0.20F * 1600.0F, 0.225F * 720.0F);
+            phub.on_touch_event(72, 2, 0.20F * 1600.0F + 180.0F, 0.225F * 720.0F);
+            const auto pc = phub.active_menu_preview_snapshot();
+            phub.on_touch_event(72, 1, 0.20F * 1600.0F + 180.0F, 0.225F * 720.0F);
+            phub.tick_frame();
+            phub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool cancel_ok = (pc.active && pc.canceled && ks[dik::k1] == 0x00U && ks[dik::k2] == 0x00U &&
+                                    !phub.active_menu_preview_snapshot().active);
+
+            // Panel/Radial expanded mode suppresses duplicate direct tap underneath, while native
+            // trigger_screen_menu_key fires the item cleanly.
+            phub.set_menu_selection_mode(menu_selection_mode::kPanel);
+            phub.set_native_menu_overlay_expanded(true);
+            phub.on_touch_event(73, 0, 0.15F * 1600.0F, 0.225F * 720.0F);
+            phub.on_touch_event(73, 1, 0.15F * 1600.0F, 0.225F * 720.0F);
+            phub.tick_frame();
+            phub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool suppressed_ok = (ks[dik::k1] == 0x00U);
+            phub.trigger_screen_menu_key(dik::k1);
+            phub.tick_frame();
+            phub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool native_trigger_ok = (ks[dik::k1] == 0x80U);
+
+            expect(scrub_ok && cancel_ok && suppressed_ok && native_trigger_ok,
+                   "Menu selection formats: Hold-Preview scrubs & cancels cleanly, Panel/Radial native trigger works without duplicate taps");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

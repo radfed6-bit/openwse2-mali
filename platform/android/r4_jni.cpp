@@ -3144,3 +3144,32 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     const std::lock_guard<std::mutex> lock(g_vk_m);
     g_present_mode = std::move(m);
 }
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetMenuSelectionMode(
+    JNIEnv*, jclass, jint mode) {
+    wse::recomp::shim::RecompInputHub::shared().set_menu_selection_mode(
+        static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(mode), 0, 3)));
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeSetNativeMenuOverlayExpanded(
+    JNIEnv*, jclass, jboolean expanded) {
+    wse::recomp::shim::RecompInputHub::shared().set_native_menu_overlay_expanded(expanded == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_wse2_android_launcher_R4Native_nativeGetScreenMenuVersion(
+    JNIEnv*, jclass) {
+    return static_cast<jlong>(wse::recomp::shim::RecompInputHub::shared().screen_menu_version());
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_wse2_android_launcher_R4Native_nativeGetScreenMenuStateJson(
+    JNIEnv* env, jclass) {
+    return utf8_to_jstring(env, wse::recomp::shim::RecompInputHub::shared().screen_menu_state_json());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeTriggerScreenMenuKey(
+    JNIEnv*, jclass, jint dik_code) {
+    if (dik_code > 0 && dik_code < 256) {
+        wse::recomp::shim::RecompInputHub::shared().trigger_screen_menu_key(
+            static_cast<std::uint8_t>(dik_code));
+    }
+}

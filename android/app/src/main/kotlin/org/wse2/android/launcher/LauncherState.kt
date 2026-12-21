@@ -411,6 +411,7 @@ sealed interface LauncherEvent {
         val strictTso: Boolean = false,
         val recordPgoProfile: Boolean = false,
         val showFpsOverlay: Boolean = false,
-        val presentMode: String = "fifo"
+        val presentMode: String = "fifo",
+        val menuSelectionMode: Int = MenuSelectionMode.PANEL
     ) : LauncherEvent
 }

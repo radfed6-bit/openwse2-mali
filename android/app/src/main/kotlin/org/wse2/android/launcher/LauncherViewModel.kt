@@ -118,6 +118,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _pictureFxaa = MutableStateFlow(false)
     val pictureFxaa: StateFlow<Boolean> = _pictureFxaa.asStateFlow()
 
+    private val _menuSelectionMode = MutableStateFlow(MenuSelectionMode.PANEL)
+    val menuSelectionMode: StateFlow<Int> = _menuSelectionMode.asStateFlow()
+
     private val _customDriverSharedBuffers = MutableStateFlow(false)
     val customDriverSharedBuffers: StateFlow<Boolean> = _customDriverSharedBuffers.asStateFlow()
 
@@ -545,6 +548,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mod = activeModuleFolderName()
         settingsExecutor.execute {
             RglConfigStore.captureActiveConfigForModule(app.filesDir, mod)
+            val savedMode = ModuleProfileStore.loadControlsPrefs(app.filesDir, mod).menuSelectionMode
+            mainHandler.post {
+                if (!isCleared.get() && _menuSelectionMode.value != savedMode) {
+                    _menuSelectionMode.value = savedMode
+                    prefs().edit().putInt(KEY_MENU_SELECTION_MODE, savedMode).apply()
+                }
+            }
         }
         restoreRglConfig(mod)
         syncSaveMirrorNow(silentIfUnset = true)
@@ -1069,7 +1079,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 strictTso = _strictTso.value,
                                 recordPgoProfile = _recordPgoProfile.value,
                                 showFpsOverlay = _showFpsOverlay.value,
-                                presentMode = presentMode
+                                presentMode = presentMode,
+                                menuSelectionMode = _menuSelectionMode.value
                             )
                         )
                     }
@@ -1536,6 +1547,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _showFpsOverlay.value = prefs.getBoolean(KEY_SHOW_FPS_OVERLAY, false)
         _pictureSharpen.value = prefs.getBoolean(KEY_PICTURE_SHARPEN, true)
         _pictureFxaa.value = prefs.getBoolean(KEY_PICTURE_FXAA, false)
+        _menuSelectionMode.value = MenuSelectionMode.clamp(
+            prefs.getInt(KEY_MENU_SELECTION_MODE, MenuSelectionMode.PANEL)
+        )
         _strictTso.value = prefs.getBoolean(KEY_STRICT_TSO, false)
         _recordPgoProfile.value = prefs.getBoolean(KEY_RECORD_PGO_PROFILE, false)
         refreshDiagnostics()
@@ -2399,6 +2413,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         syncSelectedModulePicture { it.copy(fxaa = enabled) }
     }
 
+    fun setMenuSelectionMode(mode: Int) {
+        val clamped = MenuSelectionMode.clamp(mode)
+        if (_menuSelectionMode.value == clamped) return
+        _menuSelectionMode.value = clamped
+        prefs().edit().putInt(KEY_MENU_SELECTION_MODE, clamped).apply()
+        val mod = _modulesState.value.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
+        val filesDir = app.filesDir
+        executor.execute {
+            val current = ModuleProfileStore.loadControlsPrefs(filesDir, mod)
+            ModuleProfileStore.saveControlsPrefs(filesDir, mod, current.copy(menuSelectionMode = clamped))
+        }
+    }
+
     private fun prefs() = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val configRoot: String
@@ -2438,6 +2465,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_SHOW_FPS_OVERLAY = "show_fps_overlay"
         private const val KEY_PICTURE_SHARPEN = "picture_sharpen"
         private const val KEY_PICTURE_FXAA = "picture_fxaa"
+        private const val KEY_MENU_SELECTION_MODE = "menu_selection_mode"
         private const val KEY_CUSTOM_DRIVER_SHARED_BUFFERS = "custom_driver_shared_buffers"
         private const val KEY_STRICT_TSO = "strict_tso"
         private const val KEY_ON_DEMAND_DEFAULT_PREFIX = "on_demand_textures_set_"

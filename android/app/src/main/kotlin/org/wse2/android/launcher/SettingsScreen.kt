@@ -92,8 +92,10 @@ fun SettingsScreen(
     initialCategory: SettingsCategory = SettingsCategory.PERFORMANCE,
     pictureSharpen: Boolean = true,
     pictureFxaa: Boolean = false,
+    menuSelectionMode: Int = MenuSelectionMode.PANEL,
     onPictureSharpenChange: (Boolean) -> Unit = {},
     onPictureFxaaChange: (Boolean) -> Unit = {},
+    onMenuSelectionModeChange: (Int) -> Unit = {},
     onOpenControlsEditor: (() -> Unit)? = null
 ) {
     val perf = state.performance ?: SettingsPlaceholderPerformance
@@ -183,6 +185,8 @@ fun SettingsScreen(
                     perf = perf,
                     rgl = rgl,
                     perfEnabled = enabled,
+                    menuSelectionMode = menuSelectionMode,
+                    onMenuSelectionModeChange = onMenuSelectionModeChange,
                     onGyroAimChange = onGyroAimChange,
                     onPinchZoomChange = onPinchZoomChange,
                     onUpdateRgl = onUpdateRglConfig,
@@ -790,6 +794,8 @@ private fun AudioInputSettingsSection(
     perf: PerformanceUiState,
     rgl: RglConfigState,
     perfEnabled: Boolean,
+    menuSelectionMode: Int,
+    onMenuSelectionModeChange: (Int) -> Unit,
     onGyroAimChange: (Boolean) -> Unit,
     onPinchZoomChange: (Boolean) -> Unit,
     onUpdateRgl: ((RglConfigState) -> RglConfigState) -> Unit,
@@ -859,6 +865,32 @@ private fun AudioInputSettingsSection(
             }
             LauncherSectionDivider()
         }
+        val clampedMenuMode = MenuSelectionMode.clamp(menuSelectionMode)
+        val menuFormatIdx = MenuSelectionMode.UI_ORDER.indexOf(clampedMenuMode).coerceAtLeast(0)
+        val menuFormatLabels = listOf(
+            stringResource(R.string.settings_menu_format_panel),
+            stringResource(R.string.settings_menu_format_preview),
+            stringResource(R.string.settings_menu_format_radial),
+            stringResource(R.string.settings_menu_format_direct)
+        )
+        val menuFormatDesc = when (clampedMenuMode) {
+            MenuSelectionMode.PANEL -> stringResource(R.string.settings_menu_format_panel_desc)
+            MenuSelectionMode.PREVIEW -> stringResource(R.string.settings_menu_format_preview_desc)
+            MenuSelectionMode.RADIAL -> stringResource(R.string.settings_menu_format_radial_desc)
+            else -> stringResource(R.string.settings_menu_format_direct_desc)
+        }
+        TileGridListItem(
+            headline = stringResource(R.string.settings_menu_format_title),
+            supporting = menuFormatDesc,
+            options = menuFormatLabels,
+            selectedIndex = menuFormatIdx,
+            columns = 2,
+            enabled = true,
+            onSelected = { idx ->
+                onMenuSelectionModeChange(MenuSelectionMode.UI_ORDER[idx])
+            }
+        )
+        LauncherSectionDivider()
         SwitchListItem(
             headline = stringResource(R.string.settings_gyro_aim_mission),
             supporting = if (state.hasPhoneGyro) {

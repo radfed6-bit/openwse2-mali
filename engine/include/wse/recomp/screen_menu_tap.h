@@ -92,6 +92,18 @@ inline constexpr std::uint8_t kF12 = 0x58U;
 }
 }  // namespace menu_dik
 
+// Selection format for on-screen battle/order/custom B-menus:
+//   0 = direct  (original direct tap on Warband menu rows)
+//   1 = panel   (large native mobile list card with scroll, flip & collapse)
+//   2 = preview (hold-and-slide near menu with magnetic snap & top preview banner)
+//   3 = radial  (large native radial wedge wheel with pagination & swipe/tap select)
+namespace menu_selection_mode {
+inline constexpr std::uint8_t kDirect = 0U;
+inline constexpr std::uint8_t kPanel = 1U;
+inline constexpr std::uint8_t kPreview = 2U;
+inline constexpr std::uint8_t kRadial = 3U;
+}  // namespace menu_selection_mode
+
 // A single live tappable menu item projected into normalized top-down screen space [0..1]x[0..1].
 struct ScreenMenuItem {
     float nx0 = 0.0F;
@@ -103,7 +115,97 @@ struct ScreenMenuItem {
     bool from_read_only_pres = false;
     bool is_clickable_widget = false;
     std::string key_badge;  // Short uppercase ASCII badge ("1", "F1", "0", "ESC")
+    std::string label;      // Clean UTF-8 option text ("Heal Self", "Movement Orders", "Accept")
 };
+
+// Live scrub/magnifier focus state for MenuSelectionMode::kPreview (mode 2).
+struct ActiveMenuPreview {
+    bool active = false;
+    bool canceled = false;
+    int index = -1;
+    int total = 0;
+    std::uint8_t dik_code = 0U;
+    std::string key_badge;
+    std::string label;
+};
+
+// Normalizes a raw Warband `rglString` into valid UTF-8: valid UTF-8 sequences pass through intact,
+// while invalid high-bit bytes (0x80..0xFF) are decoded as Windows-1251 (CP1251) so Russian
+// Warband / Napoleonic Wars servers never display garbled text in native Android overlays.
+[[nodiscard]] inline std::string normalize_warband_utf8(std::string_view raw) {
+    auto append_utf8 = [](std::string& dst, std::uint32_t cp) {
+        if (cp < 0x80U) {
+            dst.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800U) {
+            dst.push_back(static_cast<char>(0xC0U | (cp >> 6)));
+            dst.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else {
+            dst.push_back(static_cast<char>(0xE0U | (cp >> 12)));
+            dst.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+            dst.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        }
+    };
+    auto cp1251_to_unicode = [](std::uint8_t b) -> std::uint32_t {
+        if (b >= 0xC0U) return 0x0410U + static_cast<std::uint32_t>(b - 0xC0U);  // А..Я, а..я
+        switch (b) {
+        case 0xA8U: return 0x0401U;  // Ё
+        case 0xB8U: return 0x0451U;  // ё
+        case 0xAAU: return 0x0404U;  // Є
+        case 0xBAU: return 0x0454U;  // є
+        case 0xAFU: return 0x0407U;  // Ї
+        case 0xBFU: return 0x0457U;  // ї
+        case 0xB2U: return 0x0406U;  // І
+        case 0xB3U: return 0x0456U;  // і
+        case 0xA1U: return 0x040EU;  // Ў
+        case 0xA2U: return 0x045EU;  // ў
+        case 0x85U: return 0x2026U;  // …
+        case 0x93U: return 0x201CU;  // “
+        case 0x94U: return 0x201DU;  // ”
+        case 0x96U: return 0x2013U;  // –
+        case 0x97U: return 0x2014U;  // —
+        case 0xABU: return 0x00ABU;  // «
+        case 0xBBU: return 0x00BBU;  // »
+        case 0xB9U: return 0x2116U;  // №
+        default: return static_cast<std::uint32_t>(b);
+        }
+    };
+
+    bool valid_utf8 = true;
+    for (std::size_t i = 0U; i < raw.size();) {
+        const auto c = static_cast<std::uint8_t>(raw[i]);
+        if (c < 0x80U) {
+            ++i;
+        } else if ((c & 0xE0U) == 0xC0U && i + 1U < raw.size() &&
+                   (static_cast<std::uint8_t>(raw[i + 1U]) & 0xC0U) == 0x80U && c >= 0xC2U) {
+            i += 2U;
+        } else if ((c & 0xF0U) == 0xE0U && i + 2U < raw.size() &&
+                   (static_cast<std::uint8_t>(raw[i + 1U]) & 0xC0U) == 0x80U &&
+                   (static_cast<std::uint8_t>(raw[i + 2U]) & 0xC0U) == 0x80U) {
+            i += 3U;
+        } else if ((c & 0xF8U) == 0xF0U && i + 3U < raw.size() &&
+                   (static_cast<std::uint8_t>(raw[i + 1U]) & 0xC0U) == 0x80U &&
+                   (static_cast<std::uint8_t>(raw[i + 2U]) & 0xC0U) == 0x80U &&
+                   (static_cast<std::uint8_t>(raw[i + 3U]) & 0xC0U) == 0x80U) {
+            i += 4U;
+        } else {
+            valid_utf8 = false;
+            break;
+        }
+    }
+    if (valid_utf8) return std::string(raw);
+
+    std::string out;
+    out.reserve(raw.size() * 2U);
+    for (std::size_t i = 0U; i < raw.size(); ++i) {
+        const auto c = static_cast<std::uint8_t>(raw[i]);
+        if (c < 0x80U) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            append_utf8(out, cp1251_to_unicode(c));
+        }
+    }
+    return out;
+}
 
 // Reads `sizeof(mbAgent)` directly from `mbMission::getAgent`'s x86-64 code:
 //   `imul rax, rax, imm32` (`48 69 c0 <imm32>`).
@@ -257,6 +359,7 @@ inline bool has_valid_option_label(std::string_view rest, char delim_char) noexc
 struct ParsedHotkey {
     std::uint8_t dik = 0U;
     std::string badge;
+    std::string label;
     std::size_t consumed_end = 0U;
 };
 
@@ -403,6 +506,7 @@ inline bool parse_leading_hotkey(std::string_view raw_line, ParsedHotkey& out) {
         // Allow even standalone "[1]" / "[F1]" if short, or bracketed key + label.
         if (!rest.empty() && !has_valid_option_label(rest, ']')) return false;
         out = cand;
+        out.label = std::string(trim(rest));
         out.consumed_end = p;
         return true;
     }
@@ -440,6 +544,7 @@ inline bool parse_leading_hotkey(std::string_view raw_line, ParsedHotkey& out) {
     if (!has_valid_option_label(rest, delim)) return false;
 
     out = cand;
+    out.label = std::string(trim(rest));
     out.consumed_end = after_delim;
     return true;
 }
@@ -447,6 +552,7 @@ inline bool parse_leading_hotkey(std::string_view raw_line, ParsedHotkey& out) {
 struct InlineChoice {
     std::uint8_t dik = 0U;
     std::string badge;
+    std::string label;
     std::size_t start_char = 0U;
     std::size_t end_char = 0U;
 };
@@ -520,6 +626,7 @@ inline std::vector<InlineChoice> parse_inline_hotkeys(std::string_view raw_line)
             InlineChoice c{};
             c.dik = hk.dik;
             c.badge = hk.badge;
+            c.label = std::string(trim(s.substr(lbl_start, lbl_end - lbl_start)));
             c.start_char = count_utf8_chars(s.substr(0U, i));
             c.end_char = count_utf8_chars(s.substr(0U, lbl_end));
             found.push_back(std::move(c));
@@ -559,19 +666,21 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
     if (!std::isfinite(height_ratio) || height_ratio < 0.35F || height_ratio > 1.5F) {
         height_ratio = 0.75F;
     }
+    const std::string utf8_text = normalize_warband_utf8(text);
+    const std::string_view text_u = utf8_text;
     const float tw = (std::isfinite(text_size_x) && text_size_x > 0.004F && text_size_x < 0.25F) ? text_size_x : 0.020F;
     const float th = (std::isfinite(text_size_y) && text_size_y > 0.004F && text_size_y < 0.25F) ? text_size_y : 0.020F;
 
     // Split on '\n' and Warband's '^' line-break token, preserving internal empty lines for layout.
     std::vector<std::string_view> lines;
     std::size_t pos = 0U;
-    while (pos <= text.size()) {
+    while (pos <= text_u.size()) {
         std::size_t sep = pos;
-        while (sep < text.size() && text[sep] != '\n' && text[sep] != '^') ++sep;
-        std::string_view line = text.substr(pos, sep - pos);
+        while (sep < text_u.size() && text_u[sep] != '\n' && text_u[sep] != '^') ++sep;
+        std::string_view line = text_u.substr(pos, sep - pos);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1U);
         lines.push_back(line);
-        if (sep >= text.size()) break;
+        if (sep >= text_u.size()) break;
         pos = sep + 1U;
     }
     while (!lines.empty() && screen_menu_detail::trim(lines.back()).empty()) {
@@ -660,6 +769,7 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
                 item.from_read_only_pres = from_read_only_pres;
                 item.is_clickable_widget = is_clickable_widget;
                 item.key_badge = ch.badge;
+                item.label = ch.label.empty() ? ch.badge : ch.label;
                 out.push_back(std::move(item));
             }
             continue;
@@ -671,6 +781,7 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
         if (!matched && from_native_order && line_count == 1U && fallback_dik != 0U) {
             hk.dik = fallback_dik;
             hk.badge = std::string(fallback_badge);
+            hk.label = std::string(screen_menu_detail::trim(screen_menu_detail::strip_warband_prefix_tags(line_trimmed)));
             matched = true;
         }
         if (!matched) continue;
@@ -697,6 +808,9 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
         item.from_read_only_pres = from_read_only_pres;
         item.is_clickable_widget = is_clickable_widget;
         item.key_badge = std::move(hk.badge);
+        item.label = hk.label.empty()
+                         ? std::string(screen_menu_detail::trim(screen_menu_detail::strip_warband_prefix_tags(line_trimmed)))
+                         : std::move(hk.label);
         out.push_back(std::move(item));
     }
 }
@@ -723,6 +837,79 @@ inline void resolve_screen_menu_overlaps(std::vector<ScreenMenuItem>& items) noe
             }
         }
     }
+}
+
+// Serializes the active live screen-menu items and preview state as compact JSON for Android's
+// native Panel / Preview / Radial overlays.
+[[nodiscard]] inline std::string serialize_screen_menu_json(std::uint64_t version,
+                                                            std::uint8_t mode,
+                                                            bool cursor_scene,
+                                                            const std::vector<ScreenMenuItem>& items,
+                                                            const ActiveMenuPreview& preview) {
+    auto append_escaped = [](std::string& dst, std::string_view s) {
+        dst.push_back('"');
+        for (const char ch : s) {
+            const auto u = static_cast<unsigned char>(ch);
+            if (ch == '"') dst.append("\\\"");
+            else if (ch == '\\') dst.append("\\\\");
+            else if (ch == '\n') dst.append("\\n");
+            else if (ch == '\r') dst.append("\\r");
+            else if (ch == '\t') dst.append("\\t");
+            else if (u < 0x20U) {
+                char esc[8];
+                static constexpr char kHex[] = "0123456789abcdef";
+                esc[0] = '\\'; esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';
+                esc[4] = kHex[(u >> 4) & 0xFU];
+                esc[5] = kHex[u & 0xFU];
+                esc[6] = '\0';
+                dst.append(esc);
+            } else {
+                dst.push_back(ch);
+            }
+        }
+        dst.push_back('"');
+    };
+
+    std::string out;
+    out.reserve(256U + items.size() * 96U);
+    out.append("{\"v\":");
+    out.append(std::to_string(version));
+    out.append(",\"mode\":");
+    out.append(std::to_string(static_cast<unsigned>(mode)));
+    out.append(",\"cursor\":");
+    out.append(cursor_scene ? "true" : "false");
+    out.append(",\"items\":[");
+    bool first = true;
+    for (const auto& it : items) {
+        if (cursor_scene && it.is_clickable_widget) continue;
+        if (!first) out.push_back(',');
+        first = false;
+        out.append("{\"dik\":");
+        out.append(std::to_string(static_cast<unsigned>(it.dik_code)));
+        out.append(",\"badge\":");
+        append_escaped(out, it.key_badge);
+        out.append(",\"label\":");
+        append_escaped(out, it.label);
+        out.append(",\"ord\":");
+        out.append(it.from_native_order ? "true" : "false");
+        out.push_back('}');
+    }
+    out.append("],\"preview\":{\"active\":");
+    out.append(preview.active ? "true" : "false");
+    out.append(",\"canceled\":");
+    out.append(preview.canceled ? "true" : "false");
+    out.append(",\"index\":");
+    out.append(std::to_string(preview.index));
+    out.append(",\"total\":");
+    out.append(std::to_string(preview.total));
+    out.append(",\"dik\":");
+    out.append(std::to_string(static_cast<unsigned>(preview.dik_code)));
+    out.append(",\"badge\":");
+    append_escaped(out, preview.key_badge);
+    out.append(",\"label\":");
+    append_escaped(out, preview.label);
+    out.append("}}");
+    return out;
 }
 
 }  // namespace wse::recomp::shim

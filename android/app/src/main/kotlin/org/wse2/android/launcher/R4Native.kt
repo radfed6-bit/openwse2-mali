@@ -232,6 +232,26 @@ object R4Native {
     @JvmStatic
     external fun nativeSetPresentMode(mode: String)
 
+    /** Sets the on-screen B-menu / orders selection format: 0=direct, 1=panel, 2=preview, 3=radial. */
+    @JvmStatic
+    external fun nativeSetMenuSelectionMode(mode: Int)
+
+    /** Reports whether Android's native Panel or Radial menu overlay is currently expanded. */
+    @JvmStatic
+    external fun nativeSetNativeMenuOverlayExpanded(expanded: Boolean)
+
+    /** Monotonic version counter bumped whenever live screen menu items or preview state changes. */
+    @JvmStatic
+    external fun nativeGetScreenMenuVersion(): Long
+
+    /** Compact JSON snapshot of live screen menu items and hold-preview state. */
+    @JvmStatic
+    external fun nativeGetScreenMenuStateJson(): String
+
+    /** Triggers a screen menu item's DirectInput key from Android's Panel or Radial overlay. */
+    @JvmStatic
+    external fun nativeTriggerScreenMenuKey(dikCode: Int)
+
     /**
      * Performs an HTTP/HTTPS request on behalf of native `WINHTTP.dll` / `URLDownloadToFileA`
      * shims using Android's system TLS stack (`HttpURLConnection`).

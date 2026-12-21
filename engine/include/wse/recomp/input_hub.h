@@ -311,6 +311,7 @@ struct TouchControlConfig {
     bool show_button_labels = false; // Draw crisp small names below touch buttons
     bool reduce_map_buttons_to_gestures = false;  // Replace map camera buttons with 2-finger gestures (never hides battle buttons)
     std::uint8_t trade_ctrl_mode = 0U;  // Inventory/Trade Ctrl: 0=toggle button, 1=hold button, 2=none (hold item = Ctrl+Click)
+    std::uint8_t menu_selection_mode = menu_selection_mode::kPanel;  // B-menus & orders: 0=direct, 1=panel, 2=preview, 3=radial
     bool gamepad_enabled = true;     // Translate player-0 controller inputs into Warband battle/map/UI controls
     float gamepad_deadzone = 0.18F;  // Analog stick deadzone (0.05..0.45)
     float gamepad_sensitivity = 1.0F;// Controller camera & cursor speed multiplier (0.25..2.5)
@@ -682,6 +683,10 @@ public:
             cy = cursor_y_;
             relative_cursor_read_ = false;
             touches_.clear();
+            if (menu_preview_.active) {
+                menu_preview_ = ActiveMenuPreview{};
+                screen_menu_version_.fetch_add(1U, std::memory_order_release);
+            }
             stick_pointer_ = -1;
             update_stick_keys_locked(0.0F, 0.0F);
             attack_slide_active_ = false;
@@ -776,6 +781,10 @@ public:
         edit_selected_btn_ = static_cast<std::size_t>(-1);
         if (enabled) {
             touches_.clear();
+            if (menu_preview_.active) {
+                menu_preview_ = ActiveMenuPreview{};
+                screen_menu_version_.fetch_add(1U, std::memory_order_release);
+            }
             stick_pointer_ = -1;
             update_stick_keys_locked(0.0F, 0.0F);
         }
@@ -1350,12 +1359,88 @@ public:
     // keyboard-driven presentations.
     void set_screen_menu_items(std::vector<ScreenMenuItem> items) {
         const std::lock_guard<std::mutex> lock(m_);
+        bool changed = (items.size() != screen_menu_items_.size());
+        if (!changed) {
+            for (std::size_t i = 0U; i < items.size(); ++i) {
+                const auto& a = items[i];
+                const auto& b = screen_menu_items_[i];
+                if (a.dik_code != b.dik_code || a.from_native_order != b.from_native_order ||
+                    a.is_clickable_widget != b.is_clickable_widget || a.key_badge != b.key_badge ||
+                    a.label != b.label || std::fabs(a.ny0 - b.ny0) > 0.012F ||
+                    std::fabs(a.nx0 - b.nx0) > 0.012F) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
         screen_menu_items_ = std::move(items);
+        if (screen_menu_items_.empty() && menu_preview_.active) {
+            menu_preview_ = ActiveMenuPreview{};
+            changed = true;
+        }
+        if (changed) {
+            screen_menu_version_.fetch_add(1U, std::memory_order_release);
+        }
     }
 
     [[nodiscard]] std::vector<ScreenMenuItem> screen_menu_items_snapshot() const {
         const std::lock_guard<std::mutex> lock(m_);
         return screen_menu_items_;
+    }
+
+    void set_menu_selection_mode(std::uint8_t mode) {
+        const std::lock_guard<std::mutex> lock(m_);
+        const std::uint8_t clamped = (mode <= menu_selection_mode::kRadial) ? mode : menu_selection_mode::kPanel;
+        if (cfg_.menu_selection_mode != clamped) {
+            cfg_.menu_selection_mode = clamped;
+            if (clamped != menu_selection_mode::kPreview && menu_preview_.active) {
+                menu_preview_ = ActiveMenuPreview{};
+            }
+            if (clamped != menu_selection_mode::kPanel && clamped != menu_selection_mode::kRadial) {
+                native_menu_overlay_expanded_ = false;
+            }
+            screen_menu_version_.fetch_add(1U, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] std::uint8_t menu_selection_mode() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return cfg_.menu_selection_mode;
+    }
+
+    void set_native_menu_overlay_expanded(bool expanded) {
+        const std::lock_guard<std::mutex> lock(m_);
+        native_menu_overlay_expanded_ = expanded;
+    }
+
+    void trigger_screen_menu_key(std::uint8_t dik_code) {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (dik_code == 0U) return;
+        const ScreenMenuItem* match = nullptr;
+        for (const auto& it : screen_menu_items_) {
+            if (it.dik_code == dik_code) {
+                match = &it;
+                break;
+            }
+        }
+        trigger_screen_menu_tap_locked(dik_code, match);
+    }
+
+    [[nodiscard]] std::uint64_t screen_menu_version() const noexcept {
+        return screen_menu_version_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] ActiveMenuPreview active_menu_preview_snapshot() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return menu_preview_;
+    }
+
+    [[nodiscard]] std::string screen_menu_state_json() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        const bool cursor_scene = (scene_ != TouchScene::battle && scene_ != TouchScene::orders);
+        return serialize_screen_menu_json(screen_menu_version_.load(std::memory_order_relaxed),
+                                          cfg_.menu_selection_mode, cursor_scene,
+                                          screen_menu_items_, menu_preview_);
     }
 
     [[nodiscard]] TouchScene current_scene() const {
@@ -1723,9 +1808,9 @@ public:
                 handle_pointer_down_locked(pointer_id, bx, by, nx, ny, triggered_ui_action,
                                            move_cx, move_cy, flush_btn, flush_cx, flush_cy);
             } else if (action == 2) {  // MOVE
-                handle_pointer_move_locked(pointer_id, bx, by, nx, ny, move_cx, move_cy);
+                handle_pointer_move_locked(pointer_id, bx, by, nx, ny, triggered_ui_action, move_cx, move_cy);
             } else {  // UP (1) or CANCEL (3)
-                handle_pointer_up_locked(pointer_id, bx, by, action == 3, move_cx, move_cy);
+                handle_pointer_up_locked(pointer_id, bx, by, action == 3, triggered_ui_action, move_cx, move_cy);
             }
             msg_sink = post_msg_;
             ui_sink = on_ui_action_;
@@ -2056,41 +2141,49 @@ public:
 
         // 0. Subtle interactive affordance & tap feedback for live on-screen menu items
         //    (Warband orders, NW custom orders, polls, and custom server B-menus).
-        if (!edit_mode_) {
+        //    Hidden while a native Android Panel or Radial overlay is expanded so the HUD stays crisp.
+        if (!edit_mode_ && !native_menu_overlay_expanded_) {
             const bool cursor_scene = (scene_ != TouchScene::battle && scene_ != TouchScene::orders);
             const std::uint32_t now_ms = now_ms_locked();
             int active_menu_idx = -1;
-            for (const auto& t : touches_) {
-                if (t.menu_item_index >= 0 && !t.dragged) {
-                    active_menu_idx = t.menu_item_index;
-                    break;
+            bool preview_canceled = false;
+            if (menu_preview_.active && menu_preview_.index >= 0) {
+                active_menu_idx = menu_preview_.index;
+                preview_canceled = menu_preview_.canceled;
+            } else {
+                for (const auto& t : touches_) {
+                    if (t.menu_item_index >= 0 && !t.dragged) {
+                        active_menu_idx = t.menu_item_index;
+                        break;
+                    }
                 }
             }
             const float z = cursor_scene ? std::max(1.0F, menu_zoom_.zoom) : 1.0F;
-            auto emit_menu_box = [&](float x0, float y0, float x1, float y1, bool pressed_or_flash) {
+            auto emit_menu_box = [&](float x0, float y0, float x1, float y1, bool pressed_or_flash, bool canceled_tint) {
                 if (x1 <= x0 + 2.0F || y1 <= y0 + 2.0F) return;
-                const float fill_a = pressed_or_flash ? 0.30F : 0.08F;
-                const float fr = pressed_or_flash ? th.active_rim_r : th.fill_r;
-                const float fg = pressed_or_flash ? th.active_rim_g : th.fill_g;
-                const float fb = pressed_or_flash ? th.active_rim_b : th.fill_b;
+                const float hi_r = canceled_tint ? 0.88F : th.active_rim_r;
+                const float hi_g = canceled_tint ? 0.35F : th.active_rim_g;
+                const float hi_b = canceled_tint ? 0.35F : th.active_rim_b;
+                const float fill_a = pressed_or_flash ? 0.32F : 0.08F;
+                const float fr = pressed_or_flash ? hi_r : th.fill_r;
+                const float fg = pressed_or_flash ? hi_g : th.fill_g;
+                const float fb = pressed_or_flash ? hi_b : th.fill_b;
                 wse::platform::FeatherPen fill_pen{out_frame, base_vtx, fr, fg, fb, fill_a};
                 const float box_xy[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
                 fill_pen.convex(box_xy, 4);
 
                 // Warm-gold left accent bar signals tappability without obscuring game text.
                 const float bar_w = std::clamp(short_side * 0.0055F, 3.0F, 5.5F);
-                const float bar_a = pressed_or_flash ? 0.95F : 0.58F;
-                wse::platform::FeatherPen bar_pen{out_frame, base_vtx,
-                                                  th.active_rim_r, th.active_rim_g, th.active_rim_b, bar_a};
+                const float bar_a = pressed_or_flash ? 0.96F : 0.58F;
+                wse::platform::FeatherPen bar_pen{out_frame, base_vtx, hi_r, hi_g, hi_b, bar_a};
                 const float bar_xy[8] = {x0, y0 + 2.0F, x0 + bar_w, y0 + 2.0F,
                                          x0 + bar_w, y1 - 2.0F, x0, y1 - 2.0F};
                 bar_pen.convex(bar_xy, 4);
 
                 // Crisp whisper-thin bottom underline / active frame.
-                const float rim_a = pressed_or_flash ? 0.85F : 0.28F;
-                wse::platform::FeatherPen rim_pen{out_frame, base_vtx,
-                                                  th.active_rim_r, th.active_rim_g, th.active_rim_b, rim_a};
-                const float lw = pressed_or_flash ? 1.8F : 1.1F;
+                const float rim_a = pressed_or_flash ? 0.88F : 0.28F;
+                wse::platform::FeatherPen rim_pen{out_frame, base_vtx, hi_r, hi_g, hi_b, rim_a};
+                const float lw = pressed_or_flash ? 2.0F : 1.1F;
                 rim_pen.stroke(x0 + bar_w, y1, x1, y1, lw);
                 if (pressed_or_flash) {
                     rim_pen.stroke(x0 + bar_w, y0, x1, y0, lw);
@@ -2104,14 +2197,15 @@ public:
                 const float sy0 = (cursor_scene ? ((item.ny0 - menu_zoom_.pan_y) * z + 0.5F) : item.ny0) * h;
                 const float sx1 = (cursor_scene ? ((item.nx1 - menu_zoom_.pan_x) * z + 0.5F) : item.nx1) * w;
                 const float sy1 = (cursor_scene ? ((item.ny1 - menu_zoom_.pan_y) * z + 0.5F) : item.ny1) * h;
-                const bool is_hi = (static_cast<int>(mi) == active_menu_idx) ||
-                                   (now_ms < menu_flash_until_ms_ && item.dik_code == menu_flash_dik_);
+                const bool is_active = (static_cast<int>(mi) == active_menu_idx);
+                const bool is_hi = is_active || (now_ms < menu_flash_until_ms_ && item.dik_code == menu_flash_dik_);
                 emit_menu_box(std::clamp(sx0, 0.0F, w), std::clamp(sy0, 0.0F, h),
-                              std::clamp(sx1, 0.0F, w), std::clamp(sy1, 0.0F, h), is_hi);
+                              std::clamp(sx1, 0.0F, w), std::clamp(sy1, 0.0F, h),
+                              is_hi, is_active && preview_canceled);
             }
             if (now_ms < menu_flash_until_ms_ && screen_menu_items_.empty() && menu_flash_nx1_ > menu_flash_nx0_) {
                 emit_menu_box(menu_flash_nx0_ * w, menu_flash_ny0_ * h,
-                              menu_flash_nx1_ * w, menu_flash_ny1_ * h, true);
+                              menu_flash_nx1_ * w, menu_flash_ny1_ * h, true, false);
             }
         }
 
@@ -2282,6 +2376,7 @@ private:
         int button_index = -1;     // index into `buttons_` if bound to a button
         int menu_item_index = -1;  // index into `screen_menu_items_` if finger landed on a menu row
         std::uint8_t menu_item_dik = 0U;
+        bool menu_preview_active = false;  // Mode 2 (preview scrub): finger slides to pick row
         bool is_stick = false;
         bool is_look = false;
         bool is_cursor = false;
@@ -2557,6 +2652,74 @@ private:
         return best;
     }
 
+    // Generous magnetic hit-test for Mode 2 (`preview`): matches directly inside an item or within
+    // a comfortable thumb halo around the menu cluster, snapping to the nearest item center.
+    [[nodiscard]] int hit_test_screen_menu_magnetic_locked(float nx, float ny, float halo_x, float halo_y) const noexcept {
+        if (screen_menu_items_.empty()) return -1;
+        const int exact = hit_test_screen_menu_locked(nx, ny, false);
+        if (exact >= 0) return exact;
+        int best = -1;
+        float best_score = 1e9F;
+        for (std::size_t i = 0U; i < screen_menu_items_.size(); ++i) {
+            const auto& it = screen_menu_items_[i];
+            if (nx < it.nx0 - halo_x || nx > it.nx1 + halo_x ||
+                ny < it.ny0 - halo_y || ny > it.ny1 + halo_y) {
+                continue;
+            }
+            const float cx = 0.5F * (it.nx0 + it.nx1);
+            const float cy = 0.5F * (it.ny0 + it.ny1);
+            const float dx = std::fabs(nx - cx);
+            const float dy = std::fabs(ny - cy);
+            const float score = dy * 2.5F + dx;
+            if (score < best_score) {
+                best_score = score;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+
+    // While scrubbing in Mode 2 (`preview`), picks the closest row vertically (or horizontally for
+    // inline choices like "1 = Accept, 2 = Decline") across all live screen menu items.
+    [[nodiscard]] int nearest_screen_menu_for_scrub_locked(float nx, float ny) const noexcept {
+        if (screen_menu_items_.empty()) return -1;
+        int best = -1;
+        float best_score = 1e9F;
+        for (std::size_t i = 0U; i < screen_menu_items_.size(); ++i) {
+            const auto& it = screen_menu_items_[i];
+            const float cx = 0.5F * (it.nx0 + it.nx1);
+            const float cy = 0.5F * (it.ny0 + it.ny1);
+            const float dx = std::fabs(nx - cx);
+            const float dy = std::fabs(ny - cy);
+            const float score = dy * 3.0F + dx * 0.45F;
+            if (score < best_score) {
+                best_score = score;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+
+    void set_menu_preview_locked(int idx, bool canceled, std::string& out_ui_action) {
+        ActiveMenuPreview next{};
+        if (idx >= 0 && static_cast<std::size_t>(idx) < screen_menu_items_.size()) {
+            const auto& it = screen_menu_items_[static_cast<std::size_t>(idx)];
+            next.active = true;
+            next.canceled = canceled;
+            next.index = idx;
+            next.total = static_cast<int>(screen_menu_items_.size());
+            next.dik_code = it.dik_code;
+            next.key_badge = it.key_badge;
+            next.label = it.label;
+        }
+        if (next.active != menu_preview_.active || next.canceled != menu_preview_.canceled ||
+            next.index != menu_preview_.index || next.dik_code != menu_preview_.dik_code) {
+            menu_preview_ = std::move(next);
+            screen_menu_version_.fetch_add(1U, std::memory_order_release);
+            out_ui_action = "menu_preview_update";
+        }
+    }
+
     void trigger_screen_menu_tap_locked(std::uint8_t dik_code, const ScreenMenuItem* item_opt) {
         if (dik_code == 0U) return;
         menu_flash_dik_ = dik_code;
@@ -2576,7 +2739,7 @@ private:
         // If a system gesture or freeform/fullscreen transition swallowed ACTION_UP/ACTION_CANCEL,
         // cancel the orphaned entry first so it never shadows the fresh touch in find_touch_locked.
         if (find_touch_locked(pointer_id) != nullptr) {
-            handle_pointer_up_locked(pointer_id, x_px, y_px, true, out_move_cx, out_move_cy);
+            handle_pointer_up_locked(pointer_id, x_px, y_px, true, out_ui_action, out_move_cx, out_move_cy);
         }
         const float w = static_cast<float>(screen_w_);
         const float h = static_cast<float>(screen_h_);
@@ -2642,15 +2805,28 @@ private:
         }
 
         // 3. In Battle / Orders: check live on-screen menu items (orders, polls, custom server
-        //    B-menus) before defaulting to drag-to-look. A short stationary tap triggers the
-        //    item's hotkey without moving the camera; dragging beyond slop hands off smoothly to look!
+        //    B-menus) before defaulting to drag-to-look.
+        //    - Mode 2 (`preview`): generous magnetic halo enters Hold-and-Slide preview scrubbing.
+        //    - Mode 0 (`direct`) or collapsed Panel/Radial: stationary tap triggers item, drag looks.
         if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
             t.is_look = true;
             t.down_ms = now_ms_locked();
-            const int m_idx = hit_test_screen_menu_locked(nx, ny, false);
-            if (m_idx >= 0) {
-                t.menu_item_index = m_idx;
-                t.menu_item_dik = screen_menu_items_[static_cast<std::size_t>(m_idx)].dik_code;
+            if (!native_menu_overlay_expanded_ && !screen_menu_items_.empty()) {
+                if (cfg_.menu_selection_mode == menu_selection_mode::kPreview) {
+                    const int m_idx = hit_test_screen_menu_magnetic_locked(nx, ny, 0.065F, 0.055F);
+                    if (m_idx >= 0) {
+                        t.menu_item_index = m_idx;
+                        t.menu_item_dik = screen_menu_items_[static_cast<std::size_t>(m_idx)].dik_code;
+                        t.menu_preview_active = true;
+                        set_menu_preview_locked(m_idx, false, out_ui_action);
+                    }
+                } else {
+                    const int m_idx = hit_test_screen_menu_locked(nx, ny, false);
+                    if (m_idx >= 0) {
+                        t.menu_item_index = m_idx;
+                        t.menu_item_dik = screen_menu_items_[static_cast<std::size_t>(m_idx)].dik_code;
+                    }
+                }
             }
             touches_.push_back(t);
             return;
@@ -2752,8 +2928,8 @@ private:
         }
     }
 
-    void handle_pointer_move_locked(int pointer_id, float x_px, float y_px, float, float,
-                                    int& out_move_cx, int& out_move_cy) {
+    void handle_pointer_move_locked(int pointer_id, float x_px, float y_px, float nx, float ny,
+                                    std::string& out_ui_action, int& out_move_cx, int& out_move_cy) {
         ActiveTouch* t = find_touch_locked(pointer_id);
         if (t == nullptr) return;
         const float dx = x_px - t->last_x;
@@ -2826,6 +3002,23 @@ private:
         }
 
         if (t->is_look) {
+            if (t->menu_preview_active) {
+                // Hold-and-Slide preview scrubbing (Mode 2): keep camera steady, track vertical row
+                // focus magnetically, and mark canceled if the finger pulls far sideways.
+                const float cancel_dx = std::max(120.0F, short_side * 0.16F);
+                const bool pull_cancel = std::fabs(x_px - t->start_x) > cancel_dx;
+                if (pull_cancel) {
+                    set_menu_preview_locked(t->menu_item_index, true, out_ui_action);
+                } else {
+                    const int nearest = nearest_screen_menu_for_scrub_locked(nx, ny);
+                    if (nearest >= 0) {
+                        t->menu_item_index = nearest;
+                        t->menu_item_dik = screen_menu_items_[static_cast<std::size_t>(nearest)].dik_code;
+                        set_menu_preview_locked(nearest, false, out_ui_action);
+                    }
+                }
+                return;
+            }
             if (t->menu_item_index >= 0) {
                 const float menu_slop = std::max(22.0F, short_side * 0.026F);
                 const float total_dx = x_px - t->start_x;
@@ -2936,7 +3129,7 @@ private:
     }
 
     void handle_pointer_up_locked(int pointer_id, float x_px, float y_px, bool canceled,
-                                  int& out_move_cx, int& out_move_cy) {
+                                  std::string& out_ui_action, int& out_move_cx, int& out_move_cy) {
         for (auto it = touches_.begin(); it != touches_.end(); ++it) {
             if (it->pointer_id != pointer_id) continue;
             const ActiveTouch t = *it;
@@ -2967,6 +3160,20 @@ private:
                 return;
             }
             if (t.is_look) {
+                if (t.menu_preview_active) {
+                    const bool was_canceled = canceled || menu_preview_.canceled;
+                    const int chosen_idx = t.menu_item_index;
+                    const std::uint8_t chosen_dik = t.menu_item_dik;
+                    set_menu_preview_locked(-1, false, out_ui_action);
+                    if (!was_canceled && chosen_idx >= 0 && chosen_dik != 0U) {
+                        const ScreenMenuItem* item_ptr =
+                            (static_cast<std::size_t>(chosen_idx) < screen_menu_items_.size())
+                                ? &screen_menu_items_[static_cast<std::size_t>(chosen_idx)]
+                                : nullptr;
+                        trigger_screen_menu_tap_locked(chosen_dik, item_ptr);
+                    }
+                    return;
+                }
                 if (!canceled && !t.dragged && t.menu_item_index >= 0 && t.menu_item_dik != 0U) {
                     const ScreenMenuItem* item_ptr =
                         (static_cast<std::size_t>(t.menu_item_index) < screen_menu_items_.size())
@@ -4407,6 +4614,9 @@ private:
 
     std::vector<TouchButtonSpec> buttons_;
     std::vector<ScreenMenuItem> screen_menu_items_;
+    ActiveMenuPreview menu_preview_{};
+    bool native_menu_overlay_expanded_ = false;
+    std::atomic<std::uint64_t> screen_menu_version_{1U};
     std::uint8_t menu_flash_dik_ = 0U;
     float menu_flash_nx0_ = 0.0F;
     float menu_flash_ny0_ = 0.0F;

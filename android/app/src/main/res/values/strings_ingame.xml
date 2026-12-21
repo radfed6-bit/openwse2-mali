@@ -69,4 +69,13 @@
     <string name="ingame_mod_keys_body">%1$s — not bound on your controller yet</string>
     <string name="ingame_mod_keys_setup">Set up</string>
     <string name="ingame_mod_keys_dismiss">Dismiss</string>
+
+    <string name="screen_menu_orders_title">ORDERS</string>
+    <string name="screen_menu_generic_title">MENU · %1$d</string>
+    <string name="screen_menu_chip_label">Menu · %1$d</string>
+    <string name="screen_menu_radial_chip_label">Wheel · %1$d</string>
+    <string name="screen_menu_preview_hint">Release to select · Slide sideways to cancel</string>
+    <string name="screen_menu_preview_canceled">Canceled — release finger</string>
+    <string name="screen_menu_radial_hint">Tap or drag to a sector</string>
+    <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
 </resources>

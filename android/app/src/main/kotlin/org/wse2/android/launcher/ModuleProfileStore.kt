@@ -7,6 +7,18 @@ import android.net.Uri
 import org.json.JSONObject
 import java.io.File
 
+object MenuSelectionMode {
+    const val DIRECT = 0   // Original: direct tap on game menu rows
+    const val PANEL = 1    // Large native scrollable list panel
+    const val PREVIEW = 2  // Hold-and-slide near menu with large top preview banner
+    const val RADIAL = 3   // Large native radial wedge wheel
+
+    /** Display order in Launcher Settings & Quick Options: recommended mobile formats first, original alongside. */
+    val UI_ORDER = listOf(PANEL, PREVIEW, RADIAL, DIRECT)
+
+    fun clamp(mode: Int): Int = if (mode in DIRECT..RADIAL) mode else PANEL
+}
+
 data class ModuleControlsPrefs(
     val touchOpacity: Float = 0.55f,
     val buttonScale: Float = 1.0f,
@@ -23,6 +35,8 @@ data class ModuleControlsPrefs(
     val reduceMapButtonsToGestures: Boolean = false,
     // Inventory/Trade Ctrl quick-transfer: 0 = Toggle button, 1 = Hold button, 2 = None (double-tap item)
     val tradeCtrlMode: Int = 0,
+    // B-menu & battle orders selection format: 0 = Direct, 1 = Panel, 2 = Hold preview, 3 = Radial wheel
+    val menuSelectionMode: Int = MenuSelectionMode.PANEL,
     val gamepadDeadzone: Float = 0.18f,
     val gamepadSensitivity: Float = 1.0f,
     val fpsPillCompact: Boolean = false,
@@ -99,6 +113,7 @@ object ModuleProfileStore {
                 showButtonLabels = obj.optBoolean("showButtonLabels", fallback.showButtonLabels),
                 reduceMapButtonsToGestures = obj.optBoolean("reduceMapButtonsToGestures", fallback.reduceMapButtonsToGestures),
                 tradeCtrlMode = obj.optInt("tradeCtrlMode", fallback.tradeCtrlMode).coerceIn(0, 2),
+                menuSelectionMode = MenuSelectionMode.clamp(obj.optInt("menuSelectionMode", fallback.menuSelectionMode)),
                 gamepadDeadzone = obj.optDouble("gamepadDeadzone", fallback.gamepadDeadzone.toDouble()).toFloat().coerceIn(0.05f, 0.45f),
                 gamepadSensitivity = obj.optDouble("gamepadSensitivity", fallback.gamepadSensitivity.toDouble()).toFloat().coerceIn(0.25f, 2.5f),
                 fpsPillCompact = obj.optBoolean("fpsPillCompact", fallback.fpsPillCompact),
@@ -127,6 +142,7 @@ object ModuleProfileStore {
             .put("showButtonLabels", prefs.showButtonLabels)
             .put("reduceMapButtonsToGestures", prefs.reduceMapButtonsToGestures)
             .put("tradeCtrlMode", prefs.tradeCtrlMode.coerceIn(0, 2))
+            .put("menuSelectionMode", MenuSelectionMode.clamp(prefs.menuSelectionMode))
             .put("gamepadDeadzone", prefs.gamepadDeadzone.toDouble())
             .put("gamepadSensitivity", prefs.gamepadSensitivity.toDouble())
             .put("fpsPillCompact", prefs.fpsPillCompact)

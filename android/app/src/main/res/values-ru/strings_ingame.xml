@@ -68,4 +68,13 @@
     <string name="ingame_mod_keys_body">%1$s — ещё не назначены на геймпад</string>
     <string name="ingame_mod_keys_setup">Настроить</string>
     <string name="ingame_mod_keys_dismiss">Скрыть</string>
+
+    <string name="screen_menu_orders_title">ПРИКАЗЫ</string>
+    <string name="screen_menu_generic_title">МЕНЮ · %1$d</string>
+    <string name="screen_menu_chip_label">Меню · %1$d</string>
+    <string name="screen_menu_radial_chip_label">Колесо · %1$d</string>
+    <string name="screen_menu_preview_hint">Отпустите для выбора · В сторону — отмена</string>
+    <string name="screen_menu_preview_canceled">Отмена — отпустите палец</string>
+    <string name="screen_menu_radial_hint">Нажмите или проведите к сектору</string>
+    <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
 </resources>

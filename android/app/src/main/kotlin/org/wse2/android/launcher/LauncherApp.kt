@@ -105,6 +105,7 @@ fun LauncherApp(
     val showFpsOverlay by viewModel.showFpsOverlay.collectAsStateWithLifecycle()
     val pictureSharpen by viewModel.pictureSharpen.collectAsStateWithLifecycle()
     val pictureFxaa by viewModel.pictureFxaa.collectAsStateWithLifecycle()
+    val menuSelectionMode by viewModel.menuSelectionMode.collectAsStateWithLifecycle()
     val customDriverSharedBuffers by viewModel.customDriverSharedBuffers.collectAsStateWithLifecycle()
     val strictTso by viewModel.strictTso.collectAsStateWithLifecycle()
     val recordPgoProfile by viewModel.recordPgoProfile.collectAsStateWithLifecycle()
@@ -251,8 +252,10 @@ fun LauncherApp(
         onDismissR4Report = viewModel::dismissR4Report,
         pictureSharpen = pictureSharpen,
         pictureFxaa = pictureFxaa,
+        menuSelectionMode = menuSelectionMode,
         onPictureSharpenChange = viewModel::setPictureSharpen,
-        onPictureFxaaChange = viewModel::setPictureFxaa
+        onPictureFxaaChange = viewModel::setPictureFxaa,
+        onMenuSelectionModeChange = viewModel::setMenuSelectionMode
     )
 
     if (controlsEditorOpen) {
@@ -501,9 +504,11 @@ fun LauncherAppContent(
     onDismissR4Report: () -> Unit = {},
     pictureSharpen: Boolean = true,
     pictureFxaa: Boolean = false,
+    menuSelectionMode: Int = MenuSelectionMode.PANEL,
     gameLaunch: GameLaunchState = GameLaunchState.IDLE,
     onPictureSharpenChange: (Boolean) -> Unit = {},
-    onPictureFxaaChange: (Boolean) -> Unit = {}
+    onPictureFxaaChange: (Boolean) -> Unit = {},
+    onMenuSelectionModeChange: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
@@ -614,8 +619,10 @@ fun LauncherAppContent(
                 selectedModule = modulesState.selectedModule,
                 pictureSharpen = pictureSharpen,
                 pictureFxaa = pictureFxaa,
+                menuSelectionMode = menuSelectionMode,
                 onPictureSharpenChange = onPictureSharpenChange,
                 onPictureFxaaChange = onPictureFxaaChange,
+                onMenuSelectionModeChange = onMenuSelectionModeChange,
                 onOpenControlsEditor = onOpenControlsEditor
             )
             LauncherTab.ADVANCED -> AdvancedScreen(
