@@ -442,8 +442,14 @@ std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
 std::atomic<std::uint64_t> g_va_mission{0U};
-// `mbTacticalWindow`'s use state (type, number, in range), found in the game's code at startup.
+std::atomic<std::uint64_t> g_va_window_manager{0U};
+std::atomic<std::uint64_t> g_va_rgl_widget_vtable{0U};
+std::atomic<std::uint64_t> g_va_rgl_scrollable_vtable{0U};
+// `mbTacticalWindow`'s use state (type, number, in range), `sizeof(mbAgent)` (`0x9620` in 1.1.5.6,
+// `0x9640` in 1.1.5.8), and `rglWidget::m_text` offset — all extracted from the game's code at startup.
 std::atomic<std::uint32_t> g_use_state_off{0x3f0U};
+std::atomic<std::uint32_t> g_agent_stride{0x9620U};
+std::atomic<std::uint32_t> g_widget_text_off{0x1e0U};
 std::atomic<bool> g_crouch_mod_supported{false};
 
 // Battle and world map PGO recording (2026-11-29, map added 2026-12-12). `run_startup` arms a 1 kHz
@@ -491,6 +497,239 @@ bool read_guest(std::uint64_t addr, void* dst, std::size_t n) noexcept {
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
+inline bool looks_like_guest_data_ptr(std::uint64_t ptr) noexcept {
+    const std::uint64_t untagged = ptr & 0x00FFFFFFFFFFFFFFULL;
+    return untagged >= 0x10000ULL && untagged < 0x0000800000000000ULL;
+}
+
+// Safely reads a Warband `rglString` (`+0x08 m_buffer`, `+0x14 m_strLength`, `+0x18 m_staticBuffer[48]`).
+bool read_guest_rgl_string(std::uint64_t str_addr, const std::uint8_t* local_buf_opt, std::string& out) noexcept {
+    out.clear();
+    std::uint8_t raw[0x48]{};
+    const std::uint8_t* src = local_buf_opt;
+    if (src == nullptr) {
+        if (!looks_like_guest_data_ptr(str_addr) || !read_guest(str_addr, raw, sizeof(raw))) {
+            return false;
+        }
+        src = raw;
+    }
+    std::uint64_t buf_ptr = 0U;
+    std::int32_t str_len = 0;
+    std::memcpy(&buf_ptr, src + 0x08U, sizeof(buf_ptr));
+    std::memcpy(&str_len, src + 0x14U, sizeof(str_len));
+    if (str_len <= 0 || str_len > 4096 || !looks_like_guest_data_ptr(buf_ptr)) {
+        return false;
+    }
+    const std::uint64_t buf_u = buf_ptr & 0x00FFFFFFFFFFFFFFULL;
+    const std::uint64_t sso_lo = (str_addr & 0x00FFFFFFFFFFFFFFULL) + 0x18U;
+    const std::uint64_t sso_hi = (str_addr & 0x00FFFFFFFFFFFFFFULL) + 0x48U;
+    if (str_len <= 48 && buf_u >= sso_lo && buf_u + static_cast<std::uint64_t>(str_len) <= sso_hi) {
+        const std::size_t off = static_cast<std::size_t>(buf_u - (str_addr & 0x00FFFFFFFFFFFFFFULL));
+        out.assign(reinterpret_cast<const char*>(src + off), static_cast<std::size_t>(str_len));
+        return true;
+    }
+    out.resize(static_cast<std::size_t>(str_len));
+    if (!read_guest(buf_ptr, out.data(), static_cast<std::size_t>(str_len))) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+void scan_guest_widget_for_menu_items(std::uint64_t widget_ptr,
+                                      float height_ratio,
+                                      std::uint32_t text_off,
+                                      std::uint64_t base_vt,
+                                      std::uint64_t scroll_vt,
+                                      bool from_native_order,
+                                      bool from_read_only_pres,
+                                      std::uint8_t fallback_dik,
+                                      std::string_view fallback_badge,
+                                      std::vector<wse::recomp::shim::ScreenMenuItem>& out,
+                                      int depth = 0) noexcept {
+    if (depth > 2 || out.size() >= 64U || !looks_like_guest_ptr(widget_ptr)) return;
+    if (text_off < 0x180U || text_off > 0x220U) text_off = 0x1e0U;
+    const std::size_t need = static_cast<std::size_t>(text_off) + 0x64U;
+    std::uint8_t wbuf[0x2A0]{};
+    if (need > sizeof(wbuf) || !read_guest(widget_ptr, wbuf, need)) return;
+
+    std::uint32_t flags = 0U;
+    std::memcpy(&flags, wbuf + 0x174U, sizeof(flags));
+    if ((flags & 1U) != 0U) return;  // hidden (`rglWidget::hide` sets bit 0)
+
+    std::uint64_t vtable = 0U;
+    std::memcpy(&vtable, wbuf, sizeof(vtable));
+    const std::uint64_t vtable_u = vtable & 0x00FFFFFFFFFFFFFFULL;
+
+    // `create_text_overlay` with `tf_scrollable` wraps the text widget inside a
+    // `rglScrollableWidget`, whose inner `rglContainerWidget*` sits at +0x790 (`m_childWigets` at +0x2c0).
+    if (scroll_vt != 0U && vtable_u == (scroll_vt & 0x00FFFFFFFFFFFFFFULL)) {
+        std::uint64_t inner_container = 0U;
+        if (read_guest(widget_ptr + 0x790U, &inner_container, sizeof(inner_container)) &&
+            looks_like_guest_ptr(inner_container)) {
+            std::uint64_t child_vec[2]{0U, 0U};
+            if (read_guest(inner_container + 0x2c0U, child_vec, sizeof(child_vec)) &&
+                looks_like_guest_ptr(child_vec[0])) {
+                const std::uint64_t b = child_vec[0] & 0x00FFFFFFFFFFFFFFULL;
+                const std::uint64_t e = child_vec[1] & 0x00FFFFFFFFFFFFFFULL;
+                if (e > b && ((e - b) % 8U) == 0U && (e - b) <= 64U * 8U) {
+                    const std::size_t count = static_cast<std::size_t>((e - b) / 8U);
+                    std::uint64_t children[64]{};
+                    if (read_guest(child_vec[0], children, count * 8U)) {
+                        for (std::size_t i = 0U; i < count; ++i) {
+                            scan_guest_widget_for_menu_items(children[i], height_ratio, text_off, base_vt,
+                                                             scroll_vt, from_native_order, from_read_only_pres,
+                                                             0U, {}, out, depth + 1);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    std::string text;
+    if (!read_guest_rgl_string(widget_ptr + text_off, wbuf + text_off, text) || text.empty()) {
+        return;
+    }
+
+    float abs_pos[2]{0.0F, 0.0F};
+    float upper_right[2]{0.0F, 0.0F};
+    float lower_left[2]{0.0F, 0.0F};
+    float text_size[2]{0.02F, 0.02F};
+    std::uint32_t text_flags = 0U;
+    std::memcpy(abs_pos, wbuf + 0x154U, sizeof(abs_pos));
+    std::memcpy(upper_right, wbuf + 0x164U, sizeof(upper_right));
+    std::memcpy(lower_left, wbuf + 0x16cU, sizeof(lower_left));
+    std::memcpy(text_size, wbuf + text_off + 0x50U, sizeof(text_size));
+    std::memcpy(&text_flags, wbuf + text_off + 0x5cU, sizeof(text_flags));
+
+    const bool is_clickable =
+        (!from_native_order && base_vt != 0U && vtable_u != (base_vt & 0x00FFFFFFFFFFFFFFULL));
+    wse::recomp::shim::extract_menu_hotkeys_from_widget(
+        text, abs_pos[0], abs_pos[1], lower_left[0], lower_left[1], upper_right[0], upper_right[1],
+        text_size[0], text_size[1], text_flags, height_ratio, from_native_order, from_read_only_pres,
+        is_clickable, fallback_dik, fallback_badge, out);
+}
+
+void scan_guest_presentation_container(std::uint64_t pc_addr,
+                                       float height_ratio,
+                                       std::uint32_t text_off,
+                                       std::uint64_t base_vt,
+                                       std::uint64_t scroll_vt,
+                                       std::vector<wse::recomp::shim::ScreenMenuItem>& out) noexcept {
+    if (!looks_like_guest_ptr(pc_addr) || out.size() >= 64U) return;
+    std::uint8_t pc[0x48]{};
+    if (!read_guest(pc_addr, pc, sizeof(pc))) return;
+    std::uint64_t ov_begin = 0U;
+    std::uint64_t ov_end = 0U;
+    std::uint32_t pc_flags = 0U;
+    std::uint64_t container_widget = 0U;
+    std::memcpy(&ov_begin, pc + 0x00U, sizeof(ov_begin));
+    std::memcpy(&ov_end, pc + 0x08U, sizeof(ov_end));
+    std::memcpy(&pc_flags, pc + 0x1cU, sizeof(pc_flags));
+    std::memcpy(&container_widget, pc + 0x38U, sizeof(container_widget));
+    if (looks_like_guest_ptr(container_widget)) {
+        std::uint32_t cflags = 0U;
+        if (read_guest(container_widget + 0x174U, &cflags, sizeof(cflags)) && (cflags & 1U) != 0U) {
+            return;
+        }
+    }
+    const std::uint64_t b = ov_begin & 0x00FFFFFFFFFFFFFFULL;
+    const std::uint64_t e = ov_end & 0x00FFFFFFFFFFFFFFULL;
+    if (!looks_like_guest_ptr(ov_begin) || e <= b || ((e - b) % 8U) != 0U || (e - b) > 512U * 8U) {
+        return;
+    }
+    const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>((e - b) / 8U), 128U);
+    std::uint64_t overlays[128]{};
+    if (!read_guest(ov_begin, overlays, count * 8U)) return;
+    const bool read_only = (pc_flags & 1U) != 0U;
+    for (std::size_t i = 0U; i < count && out.size() < 64U; ++i) {
+        scan_guest_widget_for_menu_items(overlays[i], height_ratio, text_off, base_vt, scroll_vt,
+                                         false, read_only, 0U, {}, out, 0);
+    }
+}
+
+void poll_guest_screen_menus(const std::uint8_t* gs_bytes,
+                             std::int32_t top,
+                             wse::recomp::shim::RecompInputHub& hub) noexcept {
+    // Throttle live widget scans to every 3 frames (~20 Hz) unless the top window just changed,
+    // keeping CPU overhead negligible on mobile while staying instant to the touch.
+    static std::int32_t last_top = -1;
+    static std::uint32_t tick_div = 0U;
+    const bool window_changed = (top != last_top);
+    last_top = top;
+    if (top != 10 && top != 22) {
+        if (window_changed) {
+            hub.set_screen_menu_items({});
+        }
+        return;
+    }
+    if (!window_changed && (++tick_div % 3U) != 0U) {
+        return;
+    }
+
+    float height_ratio = 0.75F;
+    const std::uint64_t wm_va = g_va_window_manager.load(std::memory_order_acquire);
+    if (wm_va >= 0x10000000ULL) {
+        float hr = 0.0F;
+        if (read_guest(wm_va + 0xcb8U, &hr, sizeof(hr)) && std::isfinite(hr) && hr >= 0.40F && hr <= 1.25F) {
+            height_ratio = hr;
+        }
+    }
+    const std::uint32_t text_off = g_widget_text_off.load(std::memory_order_relaxed);
+    const std::uint64_t base_vt = g_va_rgl_widget_vtable.load(std::memory_order_acquire);
+    const std::uint64_t scroll_vt = g_va_rgl_scrollable_vtable.load(std::memory_order_acquire);
+
+    std::vector<wse::recomp::shim::ScreenMenuItem> items;
+    if (top == 10) {
+        // `g_gameScreen.m_windows[10]` (+0x50) -> `mbTacticalWindow*`
+        std::uint64_t tac_ptr = 0U;
+        std::memcpy(&tac_ptr, gs_bytes + 0x50U, sizeof(tac_ptr));
+        if (looks_like_guest_ptr(tac_ptr)) {
+            // 1. Native Battle Order Menu (`m_ordersContainerWidget` +0x1b8, `m_orderLabelWidgets[8]` +0x1c0).
+            std::uint64_t order_block[9]{};
+            if (read_guest(tac_ptr + 0x1b8U, order_block, sizeof(order_block)) &&
+                looks_like_guest_ptr(order_block[0])) {
+                std::uint32_t ocf = 1U;
+                if (read_guest(order_block[0] + 0x174U, &ocf, sizeof(ocf)) && (ocf & 1U) == 0U) {
+                    static constexpr const char* kFnBadges[8] = {"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"};
+                    for (int i = 0; i < 8; ++i) {
+                        scan_guest_widget_for_menu_items(
+                            order_block[1 + i], height_ratio, text_off, base_vt, scroll_vt,
+                            true, true, wse::recomp::shim::menu_dik::fn_to_dik(i + 1), kFnBadges[i], items, 0);
+                    }
+                }
+            }
+            // 2. Active in-battle presentations (`m_presentationContainers` +0x70):
+            //    NW custom order menu, multiplayer polls, custom server `B` menus, etc.
+            std::uint64_t pvec[2]{0U, 0U};
+            if (read_guest(tac_ptr + 0x70U, pvec, sizeof(pvec)) && looks_like_guest_ptr(pvec[0])) {
+                const std::uint64_t b = pvec[0] & 0x00FFFFFFFFFFFFFFULL;
+                const std::uint64_t e = pvec[1] & 0x00FFFFFFFFFFFFFFULL;
+                if (e > b && ((e - b) % 8U) == 0U && (e - b) <= 64U * 8U) {
+                    const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>((e - b) / 8U), 16U);
+                    std::uint64_t pcs[16]{};
+                    if (read_guest(pvec[0], pcs, count * 8U)) {
+                        for (std::size_t i = 0U; i < count; ++i) {
+                            scan_guest_presentation_container(pcs[i], height_ratio, text_off, base_vt, scroll_vt, items);
+                        }
+                    }
+                }
+            }
+        }
+    } else if (top == 22) {
+        // `g_gameScreen.m_windows[22]` (+0xb0) -> `mbPresentationWindow*` (embedded container at +0x70).
+        std::uint64_t pres_win_ptr = 0U;
+        std::memcpy(&pres_win_ptr, gs_bytes + 0xb0U, sizeof(pres_win_ptr));
+        if (looks_like_guest_ptr(pres_win_ptr)) {
+            scan_guest_presentation_container(pres_win_ptr + 0x70U, height_ratio, text_off, base_vt, scroll_vt, items);
+        }
+    }
+    wse::recomp::shim::resolve_screen_menu_overlaps(items);
+    hub.set_screen_menu_items(std::move(items));
+}
+
 // Polls Warband's live `g_gameScreen->m_openWindows`, `rglConfig::General::bCheatMode`,
 // `mbTacticalWindow` use-object state (verified from `mbTacticalWindow::updateUse`), and
 // `g_mission` player/horse agent state (verified from `mbMission::getAgent`) to drive automatic
@@ -522,6 +761,7 @@ void poll_guest_scene_and_cheats() noexcept {
     set_pgo_sampling(scene == wse::recomp::shim::TouchScene::battle ||
                      scene == wse::recomp::shim::TouchScene::campaign_map);
     hub.set_inferred_scene(scene);
+    poll_guest_screen_menus(gs_bytes, top, hub);
 
     if (scene == wse::recomp::shim::TouchScene::battle) {
         using Ctx = wse::recomp::shim::BattleContextFlags;
@@ -579,8 +819,9 @@ void poll_guest_scene_and_cheats() noexcept {
 
                 const std::uint64_t chunks_ptr_u = chunks_ptr & 0x00FFFFFFFFFFFFFFULL;
                 const std::uint64_t chunks_end_u = chunks_end & 0x00FFFFFFFFFFFFFFULL;
-                // Guest address of agent `no` (16 per chunk, stride 0x9620), or 0. Only the chunk-table
-                // entry is read here; callers read agent fields through read_guest.
+                const std::uint64_t agent_stride = g_agent_stride.load(std::memory_order_relaxed);
+                // Guest address of agent `no` (16 per chunk, stride read from `mbMission::getAgent`:
+                // 0x9620 on WSE2 1.1.5.6, 0x9640 on WSE2 1.1.5.8), or 0.
                 auto agent_addr = [&](std::int32_t no) noexcept -> std::uint64_t {
                     if (no < 0 || no >= agent_size || agent_size > 16384 || !looks_like_guest_ptr(chunks_ptr) ||
                         chunks_end_u <= chunks_ptr_u) {
@@ -594,7 +835,7 @@ void poll_guest_scene_and_cheats() noexcept {
                     if (!read_guest(chunks_ptr + cidx * 8U, &chunk, sizeof(chunk)) || !looks_like_guest_ptr(chunk)) {
                         return 0U;
                     }
-                    return chunk + static_cast<std::uint64_t>(no & 0xf) * 0x9620U;
+                    return chunk + static_cast<std::uint64_t>(no & 0xf) * agent_stride;
                 };
 
                 // Player fields +0x110 (horse no) .. +0xa9b (alt usages end) in one read.
@@ -605,14 +846,15 @@ void poll_guest_scene_and_cheats() noexcept {
                 if (player != 0U && read_guest(player + kPlayerLo, pl, sizeof(pl))) {
                     std::int32_t horse_no = -1;
                     std::memcpy(&horse_no, pl + (0x110U - kPlayerLo), sizeof(horse_no));
-                    ctx.known_mask |= Ctx::kOnFoot | Ctx::kRiding | Ctx::kDismount;
-                    if (horse_no >= 0) {
-                        ctx.value_mask &= ~Ctx::kOnFoot;
+                    const std::uint64_t horse = (horse_no >= 0 && horse_no < agent_size) ? agent_addr(horse_no) : 0U;
+                    const bool riding = (horse != 0U);
+                    ctx.known_mask |= Ctx::kOnFoot | Ctx::kRiding | Ctx::kDismount | Ctx::kCrouching;
+                    if (riding) {
+                        ctx.value_mask &= ~(Ctx::kOnFoot | Ctx::kCrouching);
                         ctx.value_mask |= Ctx::kRiding;
                         bool can_dismount = true;
                         float spd[2]{};
-                        const std::uint64_t horse = agent_addr(horse_no);
-                        if (horse != 0U && read_guest(horse + 0x2ecU, spd, sizeof(spd)) && std::isfinite(spd[0]) &&
+                        if (read_guest(horse + 0x2ecU, spd, sizeof(spd)) && std::isfinite(spd[0]) &&
                             std::isfinite(spd[1])) {
                             can_dismount = (spd[0] * spd[0] + spd[1] * spd[1]) < 4.5F;
                         }
@@ -622,27 +864,37 @@ void poll_guest_scene_and_cheats() noexcept {
                     } else {
                         ctx.value_mask |= Ctx::kOnFoot;
                         ctx.value_mask &= ~Ctx::kRiding;
+                        // `mbAgent::m_isCrouching` at +0x125 (verified on both 1.1.5.6 and 1.1.5.8).
+                        if (pl[0x125U - kPlayerLo] != 0U) {
+                            ctx.value_mask |= Ctx::kCrouching;
+                        } else {
+                            ctx.value_mask &= ~Ctx::kCrouching;
+                        }
                     }
 
                     std::int32_t wielded[2]{-1, -1};
                     std::int32_t alt_usages[4]{};
                     std::memcpy(wielded, pl + (0xa78U - kPlayerLo), sizeof(wielded));
                     std::memcpy(alt_usages, pl + (0xa8cU - kPlayerLo), sizeof(alt_usages));
-                    ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode | Ctx::kAltModeActive;
-                    const bool armed = (wielded[0] >= 0 || wielded[1] >= 0);
-                    if (armed) {
-                        ctx.value_mask |= Ctx::kArmed | Ctx::kHasAltMode;
-                    } else {
-                        ctx.value_mask &= ~(Ctx::kArmed | Ctx::kHasAltMode);
-                    }
-                    // `m_itemAlternativeUsages[slot]` is the active alt-mode toggle state
-                    // (0 = primary/firearm, non-zero = alternative/bayonet melee), not capability.
-                    const bool alt_active =
-                        (wielded[0] >= 0 && wielded[0] < 4 && alt_usages[wielded[0]] != 0);
-                    if (alt_active) {
-                        ctx.value_mask |= Ctx::kAltModeActive;
-                    } else {
-                        ctx.value_mask &= ~Ctx::kAltModeActive;
+                    const bool wielded_sane = (wielded[0] >= -1 && wielded[0] < 4 &&
+                                               wielded[1] >= -1 && wielded[1] < 4);
+                    if (wielded_sane) {
+                        ctx.known_mask |= Ctx::kArmed | Ctx::kHasAltMode | Ctx::kAltModeActive;
+                        const bool armed = (wielded[0] >= 0 || wielded[1] >= 0);
+                        if (armed) {
+                            ctx.value_mask |= Ctx::kArmed | Ctx::kHasAltMode;
+                        } else {
+                            ctx.value_mask &= ~(Ctx::kArmed | Ctx::kHasAltMode);
+                        }
+                        // `m_itemAlternativeUsages[slot]` is the active alt-mode toggle state
+                        // (0 = primary/firearm, non-zero = alternative/bayonet melee), not capability.
+                        const bool alt_active =
+                            (wielded[0] >= 0 && wielded[0] < 4 && alt_usages[wielded[0]] != 0);
+                        if (alt_active) {
+                            ctx.value_mask |= Ctx::kAltModeActive;
+                        } else {
+                            ctx.value_mask &= ~Ctx::kAltModeActive;
+                        }
                     }
                 }
             }
@@ -1422,6 +1674,34 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                                                      pe.sections, pe.image_base)) {
                 g_va_mission.store(*va, std::memory_order_release);
             }
+            if (auto va = wse::recomp::pdb_public_va(publics, "?g_windowManager@@3VrglWindowManager@@A",
+                                                     pe.sections, pe.image_base)) {
+                g_va_window_manager.store(*va, std::memory_order_release);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "??_7rglWidget@@6B@",
+                                                     pe.sections, pe.image_base)) {
+                g_va_rgl_widget_vtable.store(*va, std::memory_order_release);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "??_7rglScrollableWidget@@6B@",
+                                                     pe.sections, pe.image_base)) {
+                g_va_rgl_scrollable_vtable.store(*va, std::memory_order_release);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "?getAgent@mbMission@@QEAAPEAVmbAgent@@H@Z",
+                                                     pe.sections, pe.image_base)) {
+                const auto rva = static_cast<std::uint32_t>(*va - pe.image_base);
+                const std::uint8_t* code = pe.file_ptr(o.exe.data(), o.exe.size(), rva, 64U);
+                g_agent_stride.store(
+                    wse::recomp::shim::agent_stride_from_code(code, code != nullptr ? 64U : 0U, 0x9620U),
+                    std::memory_order_relaxed);
+            }
+            if (auto va = wse::recomp::pdb_public_va(publics, "?setText@rglWidget@@UEAA?AVrglVector2@@AEBVrglString@@@Z",
+                                                     pe.sections, pe.image_base)) {
+                const auto rva = static_cast<std::uint32_t>(*va - pe.image_base);
+                const std::uint8_t* code = pe.file_ptr(o.exe.data(), o.exe.size(), rva, 128U);
+                g_widget_text_off.store(
+                    wse::recomp::shim::widget_text_offset_from_code(code, code != nullptr ? 128U : 0U, 0x1e0U),
+                    std::memory_order_relaxed);
+            }
             if (auto va = wse::recomp::pdb_public_va(publics, "?updateUse@mbTacticalWindow@@QEAAXXZ",
                                                      pe.sections, pe.image_base)) {
                 const auto rva = static_cast<std::uint32_t>(*va - pe.image_base);
@@ -1430,6 +1710,15 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
                 while (n >= 0x400U && (code = pe.file_ptr(o.exe.data(), o.exe.size(), rva, n)) == nullptr) n /= 2U;
                 g_use_state_off.store(wse::recomp::shim::use_state_offset_from_code(code, code != nullptr ? n : 0U, 0x3f0U),
                                       std::memory_order_relaxed);
+            }
+            {
+                char lbuf[160]{};
+                std::snprintf(lbuf, sizeof(lbuf),
+                              "guest-ui: agent_stride=0x%x use_off=0x%x widget_text_off=0x%x\n",
+                              g_agent_stride.load(std::memory_order_relaxed),
+                              g_use_state_off.load(std::memory_order_relaxed),
+                              g_widget_text_off.load(std::memory_order_relaxed));
+                report(lbuf);
             }
         }
     }

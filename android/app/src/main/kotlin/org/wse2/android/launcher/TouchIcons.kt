@@ -204,6 +204,32 @@ private class ComposeIconPen(
         scope.drawPath(p, color = color)
     }
 
+    fun quad(x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
+        val p = Path().apply {
+            moveTo(cx + x0 * r, cy + y0 * r)
+            lineTo(cx + x1 * r, cy + y1 * r)
+            lineTo(cx + x2 * r, cy + y2 * r)
+            lineTo(cx + x3 * r, cy + y3 * r)
+            close()
+        }
+        scope.drawPath(p, color = color)
+    }
+
+    fun poly5(
+        x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float,
+        x3: Float, y3: Float, x4: Float, y4: Float
+    ) {
+        val p = Path().apply {
+            moveTo(cx + x0 * r, cy + y0 * r)
+            lineTo(cx + x1 * r, cy + y1 * r)
+            lineTo(cx + x2 * r, cy + y2 * r)
+            lineTo(cx + x3 * r, cy + y3 * r)
+            lineTo(cx + x4 * r, cy + y4 * r)
+            close()
+        }
+        scope.drawPath(p, color = color)
+    }
+
     fun rect(x0: Float, y0: Float, x1: Float, y1: Float) {
         val left = cx + minOf(x0, x1) * r
         val top = cy + minOf(y0, y1) * r
@@ -219,6 +245,16 @@ private class ComposeIconPen(
             end = Offset(cx + x1 * r, cy + y1 * r),
             strokeWidth = stroke * widthScale,
             cap = StrokeCap.Butt
+        )
+    }
+
+    fun capLine(x0: Float, y0: Float, x1: Float, y1: Float, widthScale: Float = 1f) {
+        scope.drawLine(
+            color = color,
+            start = Offset(cx + x0 * r, cy + y0 * r),
+            end = Offset(cx + x1 * r, cy + y1 * r),
+            strokeWidth = stroke * widthScale,
+            cap = StrokeCap.Round
         )
     }
 
@@ -239,13 +275,26 @@ private class ComposeIconPen(
         )
     }
 
-    fun shieldOutline(scale: Float = 1f) {
+    fun shieldOutline(scale: Float = 1f, ox: Float = 0f, oy: Float = 0f) {
         val s = scale
-        line(-0.58f * s, -0.65f * s, 0.58f * s, -0.65f * s)
-        line(-0.58f * s, -0.65f * s, -0.52f * s, 0.12f * s)
-        line(0.58f * s, -0.65f * s, 0.52f * s, 0.12f * s)
-        line(-0.52f * s, 0.12f * s, 0f, 0.78f * s)
-        line(0.52f * s, 0.12f * s, 0f, 0.78f * s)
+        capLine(ox - 0.58f * s, oy - 0.62f * s, ox + 0.58f * s, oy - 0.62f * s, 1.05f)
+        capLine(ox - 0.58f * s, oy - 0.62f * s, ox - 0.52f * s, oy + 0.08f * s, 1.05f)
+        capLine(ox + 0.58f * s, oy - 0.62f * s, ox + 0.52f * s, oy + 0.08f * s, 1.05f)
+        capLine(ox - 0.52f * s, oy + 0.08f * s, ox, oy + 0.76f * s, 1.05f)
+        capLine(ox + 0.52f * s, oy + 0.08f * s, ox, oy + 0.76f * s, 1.05f)
+    }
+
+    fun horseHead(ox: Float, oy: Float, s: Float) {
+        quad(
+            ox - 0.34f * s, oy + 0.58f * s, ox - 0.24f * s, oy - 0.34f * s,
+            ox + 0.08f * s, oy - 0.28f * s, ox + 0.02f * s, oy + 0.58f * s
+        )
+        quad(
+            ox - 0.20f * s, oy - 0.34f * s, ox + 0.08f * s, oy - 0.38f * s,
+            ox + 0.44f * s, oy - 0.06f * s, ox + 0.24f * s, oy + 0.12f * s
+        )
+        tri(ox - 0.22f * s, oy - 0.32f * s, ox - 0.28f * s, oy - 0.66f * s, ox - 0.04f * s, oy - 0.38f * s)
+        tri(ox - 0.08f * s, oy - 0.34f * s, ox - 0.02f * s, oy - 0.62f * s, ox + 0.08f * s, oy - 0.34f * s)
     }
 
     // Degrees clockwise from 3 o'clock, as the in-game overlay draws it.
@@ -307,262 +356,298 @@ fun DrawScope.drawTouchIcon(
 
     when (key) {
         "sword" -> {
-            p.line(-0.55f, 0.55f, 0.62f, -0.62f, 1.25f)
-            p.tri(0.48f, -0.68f, 0.74f, -0.74f, 0.68f, -0.48f)
-            p.line(-0.42f, 0.08f, -0.08f, 0.42f, 1.15f)
-            p.dot(-0.62f, 0.62f, 0.12f)
+            p.poly5(-0.24f, 0.12f, 0.44f, -0.64f, 0.74f, -0.74f, 0.64f, -0.44f, -0.12f, 0.24f)
+            p.quad(-0.52f, -0.02f, -0.40f, -0.14f, 0.14f, 0.40f, 0.02f, 0.52f)
+            p.capLine(-0.24f, 0.24f, -0.54f, 0.54f, 1.35f)
+            p.quad(-0.62f, 0.48f, -0.48f, 0.62f, -0.62f, 0.76f, -0.76f, 0.62f)
         }
         "shield" -> {
             p.shieldOutline(1f)
-            p.line(0f, -0.45f, 0f, 0.50f, 0.8f)
+            p.capLine(0f, -0.54f, 0f, 0.56f, 0.85f)
+            p.capLine(-0.36f, -0.14f, 0.36f, -0.14f, 0.80f)
+            p.quad(0f, -0.32f, 0.16f, -0.14f, 0f, 0.04f, -0.16f, -0.14f)
         }
         "kick" -> {
-            p.line(-0.50f, -0.55f, -0.22f, 0.25f, 1.25f)
-            p.line(-0.22f, 0.25f, 0.42f, 0.32f, 1.35f)
-            p.line(0.45f, -0.15f, 0.78f, -0.25f, 0.85f)
-            p.line(0.50f, 0.10f, 0.82f, 0.10f, 0.85f)
+            p.quad(-0.56f, -0.60f, -0.18f, -0.52f, -0.04f, 0.14f, -0.36f, 0.20f)
+            p.poly5(-0.36f, 0.20f, -0.04f, 0.14f, 0.38f, 0.24f, 0.42f, 0.44f, -0.30f, 0.48f)
+            p.rect(-0.32f, 0.46f, -0.08f, 0.58f)
+            p.arc(0.32f, 0.16f, 0.42f, -52f, 34f, 0.90f)
+            p.capLine(0.46f, -0.18f, 0.74f, -0.30f, 0.80f)
+            p.capLine(0.52f, 0.16f, 0.80f, 0.16f, 0.80f)
         }
         "jump" -> {
-            p.line(0f, 0.58f, 0f, -0.58f, 1.15f)
-            p.chevron(0f, -0.35f, 0f, -1f, 0.42f)
-            p.line(-0.48f, 0.68f, 0.48f, 0.68f, 0.9f)
+            p.tri(0f, -0.76f, -0.44f, -0.22f, 0.44f, -0.22f)
+            p.quad(-0.14f, -0.24f, 0.14f, -0.24f, 0.10f, 0.44f, -0.10f, 0.44f)
+            p.capLine(-0.36f, 0.32f, 0f, 0.06f, 0.80f)
+            p.capLine(0.36f, 0.32f, 0f, 0.06f, 0.80f)
+            p.capLine(-0.50f, 0.68f, 0.50f, 0.68f, 0.95f)
         }
         "use" -> {
-            p.ring(0f, 0.22f, 0.36f, 1f)
-            p.line(-0.30f, -0.12f, -0.34f, -0.52f, 0.95f)
-            p.line(-0.10f, -0.18f, -0.10f, -0.68f, 0.95f)
-            p.line(0.12f, -0.18f, 0.14f, -0.65f, 0.95f)
-            p.line(0.32f, -0.06f, 0.40f, -0.46f, 0.95f)
+            p.quad(-0.32f, 0.04f, 0.34f, 0.04f, 0.28f, 0.56f, -0.26f, 0.56f)
+            p.dot(0.01f, 0.34f, 0.28f)
+            p.capLine(-0.28f, 0.06f, -0.32f, -0.44f, 1.05f)
+            p.capLine(-0.09f, 0.02f, -0.09f, -0.66f, 1.05f)
+            p.capLine(0.11f, 0.02f, 0.12f, -0.62f, 1.05f)
+            p.capLine(0.30f, 0.10f, 0.36f, -0.40f, 1.00f)
+            p.capLine(-0.30f, 0.34f, -0.58f, 0.06f, 1.05f)
         }
         "mount" -> {
-            p.line(-0.55f, 0.45f, 0.55f, 0.45f, 1.1f)
-            p.line(-0.45f, 0.45f, -0.35f, -0.05f, 1f)
-            p.line(0.45f, 0.45f, 0.35f, -0.05f, 1f)
-            p.line(0f, 0.15f, 0f, -0.62f, 1.05f)
-            p.chevron(0f, -0.45f, 0f, -1f, 0.34f)
+            p.horseHead(-0.24f, 0.08f, 0.92f)
+            p.tri(0.50f, -0.66f, 0.22f, -0.26f, 0.78f, -0.26f)
+            p.rect(0.41f, -0.28f, 0.59f, 0.44f)
         }
         "dismount" -> {
-            p.line(-0.55f, -0.48f, 0.55f, -0.48f, 1.1f)
-            p.line(0f, -0.22f, 0f, 0.58f, 1.05f)
-            p.chevron(0f, 0.40f, 0f, 1f, 0.36f)
+            p.horseHead(-0.24f, -0.04f, 0.92f)
+            p.rect(0.41f, -0.44f, 0.59f, 0.28f)
+            p.tri(0.50f, 0.66f, 0.22f, 0.26f, 0.78f, 0.26f)
         }
         "zoom" -> {
             p.ring(0f, 0f, 0.56f, 0.95f)
-            p.line(0f, -0.82f, 0f, -0.34f, 0.9f)
-            p.line(0f, 0.34f, 0f, 0.82f, 0.9f)
-            p.line(-0.82f, 0f, -0.34f, 0f, 0.9f)
-            p.line(0.34f, 0f, 0.82f, 0f, 0.9f)
-            p.dot(0f, 0f, 0.10f)
+            p.capLine(0f, -0.80f, 0f, -0.36f, 0.95f)
+            p.capLine(0f, 0.36f, 0f, 0.80f, 0.95f)
+            p.capLine(-0.80f, 0f, -0.36f, 0f, 0.95f)
+            p.capLine(0.36f, 0f, 0.80f, 0f, 0.95f)
+            p.dot(0f, 0f, 0.13f)
         }
         "weapon" -> {
-            p.line(-0.45f, -0.42f, 0.45f, -0.42f, 1f)
-            p.chevron(0.35f, -0.42f, 1f, 0f, 0.25f)
-            p.line(0.45f, 0.42f, -0.45f, 0.42f, 1f)
-            p.chevron(-0.35f, 0.42f, -1f, 0f, 0.25f)
-            p.line(-0.22f, 0.18f, 0.22f, -0.18f, 0.95f)
+            p.arc(0f, 0f, 0.62f, -148f, -24f, 1.00f)
+            p.tri(0.68f, -0.22f, 0.36f, -0.40f, 0.58f, -0.56f)
+            p.arc(0f, 0f, 0.62f, 32f, 156f, 1.00f)
+            p.tri(-0.68f, 0.22f, -0.36f, 0.40f, -0.58f, 0.56f)
+            p.poly5(-0.24f, 0.24f, 0.16f, -0.26f, 0.30f, -0.30f, 0.26f, -0.16f, -0.14f, 0.30f)
+            p.capLine(-0.30f, 0.12f, -0.12f, 0.30f, 0.85f)
         }
         "next_shield" -> {
-            p.shieldOutline(0.75f)
-            p.chevron(0.55f, 0f, 1f, 0f, 0.28f)
+            p.shieldOutline(0.76f, -0.14f, 0.02f)
+            p.arc(0.04f, 0f, 0.64f, -48f, 48f, 0.95f)
+            p.tri(0.56f, 0.54f, 0.34f, 0.34f, 0.68f, 0.26f)
         }
         "weapon_mode" -> {
-            p.line(-0.60f, 0.60f, 0.60f, -0.60f, 1.1f)
-            p.chevron(0.45f, -0.45f, 0.707f, -0.707f, 0.30f)
-            p.chevron(-0.45f, 0.45f, -0.707f, 0.707f, 0.30f)
+            p.quad(-0.74f, 0.50f, -0.60f, 0.34f, -0.34f, 0.42f, -0.58f, 0.68f)
+            p.quad(-0.50f, 0.38f, 0.16f, -0.28f, 0.26f, -0.18f, -0.40f, 0.48f)
+            p.capLine(0.14f, -0.26f, 0.28f, -0.12f, 0.95f)
+            p.tri(0.22f, -0.26f, 0.76f, -0.76f, 0.36f, -0.18f)
+            p.tri(-0.56f, -0.56f, -0.22f, -0.56f, -0.56f, -0.22f)
+            p.tri(0.56f, 0.56f, 0.22f, 0.56f, 0.56f, 0.22f)
         }
         "crouch" -> {
-            p.dot(0f, -0.48f, 0.18f)
-            p.line(0f, -0.22f, -0.28f, 0.22f, 1.15f)
-            p.line(-0.28f, 0.22f, 0.38f, 0.22f, 1.15f)
-            p.line(0.38f, 0.22f, 0.38f, 0.62f, 1.15f)
-            p.line(-0.55f, 0.68f, 0.55f, 0.68f, 0.85f)
+            p.dot(0.10f, -0.52f, 0.17f)
+            p.quad(-0.04f, -0.30f, 0.20f, -0.26f, 0.02f, 0.16f, -0.20f, 0.12f)
+            p.capLine(-0.02f, 0.12f, 0.36f, 0.14f, 1.20f)
+            p.capLine(0.36f, 0.14f, 0.34f, 0.54f, 1.15f)
+            p.capLine(-0.14f, 0.14f, -0.38f, 0.44f, 1.15f)
+            p.capLine(-0.38f, 0.44f, -0.10f, 0.54f, 1.05f)
+            p.capLine(-0.56f, 0.68f, 0.56f, 0.68f, 0.85f)
+            p.tri(-0.46f, -0.18f, -0.62f, -0.40f, -0.30f, -0.40f)
         }
         "drop" -> {
-            p.line(0f, -0.62f, 0f, 0.26f, 1.05f)
-            p.chevron(0f, 0.14f, 0f, 1f, 0.34f)
-            p.line(-0.56f, 0.58f, 0.56f, 0.58f, 1.05f)
-            p.line(-0.56f, 0.36f, -0.56f, 0.58f, 1f)
-            p.line(0.56f, 0.36f, 0.56f, 0.58f, 1f)
+            p.rect(-0.10f, -0.66f, 0.10f, 0.04f)
+            p.tri(0f, 0.34f, -0.36f, -0.04f, 0.36f, -0.04f)
+            p.capLine(-0.58f, 0.32f, -0.58f, 0.62f, 1.05f)
+            p.capLine(-0.58f, 0.62f, 0.58f, 0.62f, 1.05f)
+            p.capLine(0.58f, 0.62f, 0.58f, 0.32f, 1.05f)
         }
         "camera" -> {
-            p.line(-0.72f, 0f, 0f, -0.46f, 1f)
-            p.line(0f, -0.46f, 0.72f, 0f, 1f)
-            p.line(-0.72f, 0f, 0f, 0.46f, 1f)
-            p.line(0f, 0.46f, 0.72f, 0f, 1f)
-            p.dot(0f, 0f, 0.22f)
+            p.arc(0f, 0.44f, 0.84f, -142f, -38f, 1.05f)
+            p.arc(0f, -0.44f, 0.84f, 38f, 142f, 1.05f)
+            p.dot(-0.66f, 0f, 0.07f)
+            p.dot(0.66f, 0f, 0.07f)
+            p.ring(0f, 0f, 0.28f, 0.90f)
+            p.dot(0f, 0f, 0.13f)
         }
         "leave" -> {
-            p.line(-0.48f, -0.62f, 0.18f, -0.62f, 1f)
-            p.line(-0.48f, -0.62f, -0.48f, 0.62f, 1f)
-            p.line(-0.48f, 0.62f, 0.18f, 0.62f, 1f)
-            p.line(-0.08f, 0f, 0.68f, 0f, 1.1f)
-            p.chevron(0.52f, 0f, 1f, 0f, 0.32f)
+            p.capLine(-0.52f, -0.62f, 0.14f, -0.62f, 1.05f)
+            p.capLine(-0.52f, -0.62f, -0.52f, 0.62f, 1.05f)
+            p.capLine(-0.52f, 0.62f, 0.14f, 0.62f, 1.05f)
+            p.rect(-0.12f, -0.10f, 0.38f, 0.10f)
+            p.tri(0.70f, 0f, 0.34f, -0.34f, 0.34f, 0.34f)
         }
         "pause" -> {
-            p.rect(-0.38f, -0.52f, -0.12f, 0.52f)
-            p.rect(0.12f, -0.52f, 0.38f, 0.52f)
+            p.capLine(-0.26f, -0.46f, -0.26f, 0.46f, 1.85f)
+            p.capLine(0.26f, -0.46f, 0.26f, 0.46f, 1.85f)
         }
         "orders" -> {
-            p.line(-0.45f, -0.68f, -0.45f, 0.70f, 1.1f)
-            p.line(-0.45f, -0.60f, 0.55f, -0.32f, 1.05f)
-            p.line(0.55f, -0.32f, -0.45f, 0.05f, 1.05f)
+            p.capLine(-0.46f, -0.60f, -0.46f, 0.70f, 1.10f)
+            p.dot(-0.46f, -0.68f, 0.10f)
+            p.quad(-0.42f, -0.56f, 0.64f, -0.42f, 0.26f, -0.20f, -0.42f, -0.20f)
+            p.quad(-0.42f, -0.20f, 0.26f, -0.20f, 0.56f, 0.06f, -0.42f, 0.14f)
         }
         "orders_more" -> {
-            p.dot(-0.48f, 0f, 0.15f)
-            p.dot(0f, 0f, 0.15f)
-            p.dot(0.48f, 0f, 0.15f)
+            p.dot(-0.48f, 0f, 0.16f)
+            p.dot(0f, 0f, 0.16f)
+            p.dot(0.48f, 0f, 0.16f)
         }
-        "up" -> p.chevron(0f, -0.08f, 0f, -1f, 0.52f)
-        "down" -> p.chevron(0f, 0.08f, 0f, 1f, 0.52f)
-        "left" -> p.chevron(-0.08f, 0f, -1f, 0f, 0.52f)
-        "right" -> p.chevron(0.08f, 0f, 1f, 0f, 0.52f)
+        "up" -> {
+            p.tri(0f, -0.66f, -0.52f, 0.04f, 0.52f, 0.04f)
+            p.rect(-0.18f, 0.00f, 0.18f, 0.58f)
+        }
+        "down" -> {
+            p.rect(-0.18f, -0.58f, 0.18f, 0.00f)
+            p.tri(0f, 0.66f, -0.52f, -0.04f, 0.52f, -0.04f)
+        }
+        "left" -> {
+            p.tri(-0.66f, 0f, 0.04f, -0.52f, 0.04f, 0.52f)
+            p.rect(0.00f, -0.18f, 0.58f, 0.18f)
+        }
+        "right" -> {
+            p.rect(-0.58f, -0.18f, 0.00f, 0.18f)
+            p.tri(0.66f, 0f, -0.04f, -0.52f, -0.04f, 0.52f)
+        }
         "select" -> {
-            p.line(-0.52f, 0.06f, -0.14f, 0.48f, 1.2f)
-            p.line(-0.14f, 0.48f, 0.60f, -0.45f, 1.2f)
+            p.capLine(-0.54f, 0.06f, -0.14f, 0.48f, 1.35f)
+            p.capLine(-0.14f, 0.48f, 0.60f, -0.46f, 1.35f)
         }
         "map_look" -> {
-            p.ring(0f, 0f, 0.62f, 0.95f)
-            p.tri(0f, -0.48f, -0.18f, 0.04f, 0.18f, 0.04f)
-            p.line(-0.14f, 0.06f, 0f, 0.46f, 0.85f)
-            p.line(0.14f, 0.06f, 0f, 0.46f, 0.85f)
+            p.ring(0f, 0f, 0.64f, 0.95f)
+            p.tri(0f, -0.50f, -0.18f, 0.02f, 0.18f, 0.02f)
+            p.capLine(-0.14f, 0.04f, 0f, 0.48f, 0.85f)
+            p.capLine(0.14f, 0.04f, 0f, 0.48f, 0.85f)
+            p.dot(0f, 0f, 0.09f)
         }
         "fast_travel" -> {
-            p.tri(-0.62f, -0.45f, 0.04f, 0f, -0.62f, 0.45f)
-            p.tri(0.02f, -0.45f, 0.68f, 0f, 0.02f, 0.45f)
+            p.tri(-0.64f, -0.46f, 0.04f, 0f, -0.64f, 0.46f)
+            p.tri(0.02f, -0.46f, 0.70f, 0f, 0.02f, 0.46f)
         }
         "map_home" -> {
-            p.line(-0.60f, 0.02f, 0f, -0.58f, 1.1f)
-            p.line(0f, -0.58f, 0.60f, 0.02f, 1.1f)
-            p.line(-0.42f, 0.02f, -0.42f, 0.58f, 1f)
-            p.line(0.42f, 0.02f, 0.42f, 0.58f, 1f)
-            p.line(-0.42f, 0.58f, 0.42f, 0.58f, 1f)
+            p.capLine(-0.62f, 0.02f, 0f, -0.58f, 1.15f)
+            p.capLine(0f, -0.58f, 0.62f, 0.02f, 1.15f)
+            p.capLine(-0.42f, 0.04f, -0.42f, 0.58f, 1.05f)
+            p.capLine(0.42f, 0.04f, 0.42f, 0.58f, 1.05f)
+            p.capLine(-0.42f, 0.58f, 0.42f, 0.58f, 1.05f)
+            p.rect(-0.13f, 0.22f, 0.13f, 0.58f)
         }
         "map_follow" -> {
-            p.ring(0f, 0f, 0.45f, 1f)
-            p.dot(0f, 0f, 0.16f)
-            p.chevron(0f, -0.68f, 0f, -1f, 0.22f)
+            p.ring(0f, 0.06f, 0.44f, 1f)
+            p.dot(0f, 0.06f, 0.16f)
+            p.tri(0f, -0.74f, -0.24f, -0.44f, 0.24f, -0.44f)
         }
         "rest" -> {
-            p.line(-0.46f, -0.60f, 0.46f, -0.60f, 1.1f)
-            p.line(-0.46f, 0.60f, 0.46f, 0.60f, 1.1f)
-            p.line(-0.38f, -0.60f, 0.38f, 0.60f, 0.95f)
-            p.line(0.38f, -0.60f, -0.38f, 0.60f, 0.95f)
+            p.capLine(-0.48f, -0.60f, 0.48f, -0.60f, 1.15f)
+            p.capLine(-0.48f, 0.60f, 0.48f, 0.60f, 1.15f)
+            p.capLine(-0.38f, -0.58f, 0.38f, 0.58f, 1.00f)
+            p.capLine(0.38f, -0.58f, -0.38f, 0.58f, 1.00f)
+            p.tri(-0.22f, 0.54f, 0.22f, 0.54f, 0f, 0.24f)
         }
         "stack_all" -> {
-            p.line(-0.55f, -0.38f, 0.55f, -0.38f, 1.05f)
-            p.line(-0.55f, 0f, 0.55f, 0f, 1.05f)
-            p.line(-0.55f, 0.38f, 0.55f, 0.38f, 1.05f)
-            p.chevron(0.45f, 0f, 1f, 0f, 0.28f)
+            p.capLine(-0.56f, -0.38f, 0.24f, -0.38f, 1.05f)
+            p.capLine(-0.56f, 0f, 0.36f, 0f, 1.05f)
+            p.capLine(-0.56f, 0.38f, 0.24f, 0.38f, 1.05f)
+            p.tri(0.68f, 0f, 0.32f, -0.30f, 0.32f, 0.30f)
         }
         "give_all" -> {
-            p.line(-0.55f, -0.38f, 0.55f, -0.38f, 1.05f)
-            p.line(-0.55f, 0f, 0.55f, 0f, 1.05f)
-            p.line(-0.55f, 0.38f, 0.55f, 0.38f, 1.05f)
-            p.chevron(-0.45f, 0f, -1f, 0f, 0.28f)
+            p.capLine(-0.24f, -0.38f, 0.56f, -0.38f, 1.05f)
+            p.capLine(-0.36f, 0f, 0.56f, 0f, 1.05f)
+            p.capLine(-0.24f, 0.38f, 0.56f, 0.38f, 1.05f)
+            p.tri(-0.68f, 0f, -0.32f, -0.30f, -0.32f, 0.30f)
         }
         "ten" -> {
-            p.line(-0.42f, -0.45f, -0.42f, 0.48f, 1.15f)
-            p.line(-0.56f, -0.28f, -0.42f, -0.45f, 0.95f)
-            p.ring(0.24f, 0f, 0.38f, 1.05f)
+            p.capLine(-0.42f, -0.44f, -0.42f, 0.48f, 1.20f)
+            p.capLine(-0.58f, -0.26f, -0.42f, -0.44f, 1.00f)
+            p.ring(0.24f, 0.02f, 0.38f, 1.10f)
         }
         "cancel" -> {
-            p.line(-0.48f, -0.48f, 0.48f, 0.48f, 1.2f)
-            p.line(0.48f, -0.48f, -0.48f, 0.48f, 1.2f)
+            p.capLine(-0.46f, -0.46f, 0.46f, 0.46f, 1.35f)
+            p.capLine(0.46f, -0.46f, -0.46f, 0.46f, 1.35f)
         }
         "keyboard" -> {
-            p.line(-0.68f, -0.38f, 0.68f, -0.38f, 0.95f)
-            p.line(-0.68f, 0.40f, 0.68f, 0.40f, 0.95f)
-            p.line(-0.68f, -0.38f, -0.68f, 0.40f, 0.95f)
-            p.line(0.68f, -0.38f, 0.68f, 0.40f, 0.95f)
-            p.dot(-0.38f, -0.10f, 0.08f)
-            p.dot(0f, -0.10f, 0.08f)
-            p.dot(0.38f, -0.10f, 0.08f)
-            p.line(-0.34f, 0.18f, 0.34f, 0.18f, 0.9f)
+            p.capLine(-0.68f, -0.38f, 0.68f, -0.38f, 1.00f)
+            p.capLine(-0.68f, 0.40f, 0.68f, 0.40f, 1.00f)
+            p.capLine(-0.68f, -0.38f, -0.68f, 0.40f, 1.00f)
+            p.capLine(0.68f, -0.38f, 0.68f, 0.40f, 1.00f)
+            p.dot(-0.40f, -0.10f, 0.09f)
+            p.dot(-0.13f, -0.10f, 0.09f)
+            p.dot(0.13f, -0.10f, 0.09f)
+            p.dot(0.40f, -0.10f, 0.09f)
+            p.capLine(-0.34f, 0.18f, 0.34f, 0.18f, 1.00f)
         }
         "chat" -> {
-            p.line(-0.60f, -0.45f, 0.60f, -0.45f, 0.95f)
-            p.line(0.60f, -0.45f, 0.60f, 0.28f, 0.95f)
-            p.line(0.60f, 0.28f, -0.10f, 0.28f, 0.95f)
-            p.line(-0.10f, 0.28f, -0.48f, 0.60f, 0.95f)
-            p.line(-0.48f, 0.60f, -0.40f, 0.28f, 0.95f)
-            p.line(-0.40f, 0.28f, -0.60f, 0.28f, 0.95f)
-            p.line(-0.60f, 0.28f, -0.60f, -0.45f, 0.95f)
+            p.capLine(-0.58f, -0.46f, 0.58f, -0.46f, 1.00f)
+            p.capLine(0.58f, -0.46f, 0.58f, 0.26f, 1.00f)
+            p.capLine(-0.58f, -0.46f, -0.58f, 0.26f, 1.00f)
+            p.capLine(-0.58f, 0.26f, -0.36f, 0.26f, 1.00f)
+            p.capLine(-0.08f, 0.26f, 0.58f, 0.26f, 1.00f)
+            p.tri(-0.38f, 0.24f, -0.06f, 0.24f, -0.46f, 0.62f)
+            p.dot(-0.28f, -0.10f, 0.09f)
+            p.dot(0f, -0.10f, 0.09f)
+            p.dot(0.28f, -0.10f, 0.09f)
         }
         "spell" -> {
-            p.tri(0f, -0.78f, -0.16f, 0f, 0.16f, 0f)
-            p.tri(0f, 0.78f, -0.16f, 0f, 0.16f, 0f)
-            p.tri(-0.78f, 0f, 0f, -0.16f, 0f, 0.16f)
-            p.tri(0.78f, 0f, 0f, -0.16f, 0f, 0.16f)
+            p.tri(0f, -0.78f, -0.18f, 0f, 0.18f, 0f)
+            p.tri(0f, 0.78f, -0.18f, 0f, 0.18f, 0f)
+            p.tri(-0.78f, 0f, 0f, -0.18f, 0f, 0.18f)
+            p.tri(0.78f, 0f, 0f, -0.18f, 0f, 0.18f)
         }
         "blessing" -> {
-            p.ring(0f, 0f, 0.32f, 1f)
+            p.ring(0f, 0f, 0.32f, 1.05f)
             for (i in 0 until 8) {
                 val a = i * (PI / 4.0)
                 val ca = cos(a).toFloat()
                 val sa = sin(a).toFloat()
-                p.line(ca * 0.48f, sa * 0.48f, ca * 0.76f, sa * 0.76f, 0.9f)
+                p.capLine(ca * 0.48f, sa * 0.48f, ca * 0.76f, sa * 0.76f, 0.90f)
             }
         }
         "whistle" -> {
-            p.line(-0.45f, 0.55f, -0.25f, -0.35f, 1.25f)
-            p.line(-0.25f, -0.35f, 0.15f, -0.10f, 1.2f)
-            p.line(-0.25f, -0.35f, -0.35f, -0.62f, 1f)
-            p.line(0.32f, -0.38f, 0.56f, -0.52f, 0.85f)
-            p.line(0.38f, -0.08f, 0.68f, -0.10f, 0.85f)
-            p.line(0.34f, 0.20f, 0.58f, 0.30f, 0.85f)
+            p.horseHead(-0.22f, 0.06f, 0.90f)
+            p.arc(0.22f, -0.10f, 0.28f, -45f, 35f, 0.85f)
+            p.arc(0.22f, -0.10f, 0.48f, -42f, 32f, 0.85f)
         }
         "brace" -> {
-            p.line(-0.55f, 0.58f, 0.58f, -0.55f, 1.15f)
-            p.tri(0.38f, -0.62f, 0.72f, -0.72f, 0.62f, -0.38f)
-            p.line(-0.70f, 0.62f, 0.18f, 0.62f, 1f)
+            p.capLine(-0.56f, 0.58f, 0.52f, -0.50f, 1.15f)
+            p.tri(0.32f, -0.60f, 0.74f, -0.74f, 0.60f, -0.32f)
+            p.capLine(-0.70f, 0.62f, 0.22f, 0.62f, 1.05f)
         }
         "shield_bash" -> {
-            p.shieldOutline(0.72f)
-            p.line(0.46f, -0.30f, 0.76f, -0.45f, 0.95f)
-            p.line(0.50f, 0f, 0.82f, 0f, 0.95f)
-            p.line(0.46f, 0.30f, 0.76f, 0.45f, 0.95f)
+            p.shieldOutline(0.74f, -0.16f, 0f)
+            p.arc(0.18f, 0f, 0.46f, -48f, 48f, 0.95f)
+            p.capLine(0.46f, -0.26f, 0.76f, -0.38f, 0.90f)
+            p.capLine(0.50f, 0f, 0.82f, 0f, 0.90f)
+            p.capLine(0.46f, 0.26f, 0.76f, 0.38f, 0.90f)
         }
         "warcry" -> {
-            p.line(-0.62f, 0.32f, 0.15f, -0.15f, 1f)
-            p.tri(0.05f, -0.18f, 0.58f, -0.58f, 0.58f, 0.22f)
-            p.line(-0.62f, 0.32f, -0.40f, 0.54f, 1f)
+            p.arc(-0.18f, 0.22f, 0.24f, -25f, 225f, 0.95f)
+            p.capLine(-0.62f, 0.36f, 0.14f, -0.16f, 1.10f)
+            p.capLine(-0.70f, 0.26f, -0.54f, 0.46f, 0.95f)
+            p.quad(0.06f, -0.18f, 0.44f, -0.60f, 0.60f, -0.02f, 0.14f, -0.06f)
+            p.arc(0.42f, -0.28f, 0.30f, -50f, 24f, 0.85f)
+            p.arc(0.42f, -0.28f, 0.46f, -44f, 18f, 0.85f)
         }
         "formation" -> {
-            p.rect(-0.68f, -0.38f, -0.28f, 0.42f)
-            p.rect(-0.18f, -0.48f, 0.18f, 0.48f)
-            p.rect(0.28f, -0.38f, 0.68f, 0.42f)
+            p.poly5(-0.74f, -0.36f, -0.32f, -0.36f, -0.32f, 0.18f, -0.53f, 0.48f, -0.74f, 0.18f)
+            p.poly5(-0.22f, -0.50f, 0.22f, -0.50f, 0.22f, 0.18f, 0f, 0.56f, -0.22f, 0.18f)
+            p.poly5(0.32f, -0.36f, 0.74f, -0.36f, 0.74f, 0.18f, 0.53f, 0.48f, 0.32f, 0.18f)
         }
         "sprint" -> {
-            p.chevron(-0.15f, 0f, 1f, 0f, 0.42f)
-            p.chevron(0.32f, 0f, 1f, 0f, 0.42f)
-            p.line(-0.72f, -0.28f, -0.38f, -0.28f, 0.9f)
-            p.line(-0.72f, 0.28f, -0.38f, 0.28f, 0.9f)
+            p.tri(-0.14f, -0.44f, 0.28f, 0f, -0.14f, 0.44f)
+            p.tri(0.30f, -0.44f, 0.72f, 0f, 0.30f, 0.44f)
+            p.capLine(-0.72f, -0.24f, -0.34f, -0.24f, 0.95f)
+            p.capLine(-0.64f, 0f, -0.26f, 0f, 0.95f)
+            p.capLine(-0.72f, 0.24f, -0.34f, 0.24f, 0.95f)
         }
         "volley" -> {
-            for (off in floatArrayOf(-0.34f, 0f, 0.34f)) {
-                val d = off * 0.5f
-                p.line(-0.48f + d, 0.48f + d, 0.48f + d, -0.48f + d, 0.85f)
-                p.chevron(0.36f + d, -0.36f + d, 0.707f, -0.707f, 0.18f)
+            for (off in floatArrayOf(-0.38f, 0f, 0.38f)) {
+                val d = off * 0.56f
+                p.capLine(-0.46f + d, 0.46f + d, 0.30f + d, -0.30f + d, 0.92f)
+                p.tri(0.46f + d, -0.46f + d, 0.14f + d, -0.36f + d, 0.36f + d, -0.14f + d)
             }
         }
         "naval" -> {
-            p.ring(0f, -0.46f, 0.16f, 0.9f)
-            p.line(0f, -0.28f, 0f, 0.62f, 1.1f)
-            p.line(-0.40f, -0.08f, 0.40f, -0.08f, 1f)
-            p.line(-0.52f, 0.28f, 0f, 0.65f, 1.05f)
-            p.line(0.52f, 0.28f, 0f, 0.65f, 1.05f)
+            p.ring(0f, -0.46f, 0.16f, 0.95f)
+            p.capLine(0f, -0.28f, 0f, 0.62f, 1.15f)
+            p.capLine(-0.40f, -0.08f, 0.40f, -0.08f, 1.05f)
+            p.arc(0f, 0.16f, 0.50f, 18f, 162f, 1.05f)
         }
         "tactical_map" -> {
-            p.line(-0.62f, -0.46f, -0.20f, -0.58f, 0.95f)
-            p.line(-0.20f, -0.58f, 0.22f, -0.42f, 0.95f)
-            p.line(0.22f, -0.42f, 0.62f, -0.56f, 0.95f)
-            p.line(-0.62f, 0.54f, -0.20f, 0.42f, 0.95f)
-            p.line(-0.20f, 0.42f, 0.22f, 0.58f, 0.95f)
-            p.line(0.22f, 0.58f, 0.62f, 0.44f, 0.95f)
-            p.line(-0.62f, -0.46f, -0.62f, 0.54f, 0.95f)
-            p.line(-0.20f, -0.58f, -0.20f, 0.42f, 0.8f)
-            p.line(0.22f, -0.42f, 0.22f, 0.58f, 0.8f)
-            p.line(0.62f, -0.56f, 0.62f, 0.44f, 0.95f)
+            p.capLine(-0.62f, -0.46f, -0.20f, -0.58f, 1.00f)
+            p.capLine(-0.20f, -0.58f, 0.22f, -0.42f, 1.00f)
+            p.capLine(0.22f, -0.42f, 0.62f, -0.56f, 1.00f)
+            p.capLine(-0.62f, 0.54f, -0.20f, 0.42f, 1.00f)
+            p.capLine(-0.20f, 0.42f, 0.22f, 0.58f, 1.00f)
+            p.capLine(0.22f, 0.58f, 0.62f, 0.44f, 1.00f)
+            p.capLine(-0.62f, -0.46f, -0.62f, 0.54f, 1.00f)
+            p.capLine(-0.20f, -0.58f, -0.20f, 0.42f, 0.85f)
+            p.capLine(0.22f, -0.42f, 0.22f, 0.58f, 0.85f)
+            p.capLine(0.62f, -0.56f, 0.62f, 0.44f, 1.00f)
+            p.dot(0.01f, 0.04f, 0.11f)
         }
         "heal" -> {
             p.rect(-0.18f, -0.60f, 0.18f, 0.60f)
@@ -638,13 +723,13 @@ fun DrawScope.drawTouchIcon(
             }
         }
         "crown" -> {
-            p.line(-0.60f, 0.44f, 0.60f, 0.44f, 1.1f)
-            p.line(-0.60f, 0.44f, -0.60f, -0.34f, 1f)
-            p.line(0.60f, 0.44f, 0.60f, -0.34f, 1f)
-            p.line(-0.60f, -0.34f, -0.22f, 0.04f, 1f)
-            p.line(-0.22f, 0.04f, 0f, -0.50f, 1f)
-            p.line(0f, -0.50f, 0.22f, 0.04f, 1f)
-            p.line(0.22f, 0.04f, 0.60f, -0.34f, 1f)
+            p.rect(-0.56f, 0.26f, 0.56f, 0.52f)
+            p.tri(-0.56f, 0.28f, -0.62f, -0.34f, -0.14f, 0.28f)
+            p.tri(-0.26f, 0.28f, 0f, -0.52f, 0.26f, 0.28f)
+            p.tri(0.14f, 0.28f, 0.62f, -0.34f, 0.56f, 0.28f)
+            p.dot(-0.62f, -0.40f, 0.08f)
+            p.dot(0f, -0.58f, 0.09f)
+            p.dot(0.62f, -0.40f, 0.08f)
         }
         "tower" -> {
             p.line(-0.38f, -0.56f, -0.38f, 0.62f, 1.05f)
@@ -664,12 +749,16 @@ fun DrawScope.drawTouchIcon(
             p.line(0.18f, -0.26f, 0.28f, -0.54f, 0.95f)
         }
         "scroll" -> {
-            p.line(-0.44f, -0.56f, 0.44f, -0.56f, 1.05f)
-            p.line(-0.44f, 0.56f, 0.44f, 0.56f, 1.05f)
-            p.line(-0.44f, -0.56f, -0.44f, 0.56f, 0.95f)
-            p.line(0.44f, -0.56f, 0.44f, 0.56f, 0.95f)
-            p.line(-0.24f, -0.20f, 0.24f, -0.20f, 0.85f)
-            p.line(-0.24f, 0.14f, 0.24f, 0.14f, 0.85f)
+            p.capLine(-0.52f, -0.56f, 0.52f, -0.56f, 1.35f)
+            p.capLine(-0.52f, 0.56f, 0.52f, 0.56f, 1.35f)
+            p.capLine(-0.44f, -0.54f, -0.44f, 0.54f, 0.95f)
+            p.capLine(0.44f, -0.54f, 0.44f, 0.54f, 0.95f)
+            p.dot(-0.24f, -0.24f, 0.07f)
+            p.capLine(-0.08f, -0.24f, 0.26f, -0.24f, 0.85f)
+            p.dot(-0.24f, 0.00f, 0.07f)
+            p.capLine(-0.08f, 0.00f, 0.26f, 0.00f, 0.85f)
+            p.dot(-0.24f, 0.24f, 0.07f)
+            p.capLine(-0.08f, 0.24f, 0.26f, 0.24f, 0.85f)
         }
         "tent" -> {
             p.line(-0.64f, 0.54f, 0f, -0.56f, 1.1f)
@@ -701,18 +790,18 @@ fun DrawScope.drawTouchIcon(
             p.line(0.22f, 0.04f, -0.18f, 0.68f, 1.15f)
         }
         "bag" -> {
-            p.line(-0.46f, -0.24f, 0.46f, -0.24f, 1f)
-            p.line(-0.52f, 0.56f, 0.52f, 0.56f, 1f)
-            p.line(-0.46f, -0.24f, -0.52f, 0.56f, 1f)
-            p.line(0.46f, -0.24f, 0.52f, 0.56f, 1f)
-            p.line(-0.24f, -0.24f, -0.24f, -0.52f, 0.95f)
-            p.line(0.24f, -0.24f, 0.24f, -0.52f, 0.95f)
-            p.line(-0.24f, -0.52f, 0.24f, -0.52f, 0.95f)
+            p.capLine(-0.46f, -0.22f, 0.46f, -0.22f, 1.05f)
+            p.capLine(-0.52f, 0.56f, 0.52f, 0.56f, 1.05f)
+            p.capLine(-0.46f, -0.22f, -0.52f, 0.56f, 1.05f)
+            p.capLine(0.46f, -0.22f, 0.52f, 0.56f, 1.05f)
+            p.arc(0f, -0.22f, 0.26f, -180f, 0f, 1.00f)
+            p.rect(-0.12f, -0.02f, 0.12f, 0.18f)
         }
         "flag" -> {
-            p.line(-0.34f, -0.64f, -0.34f, 0.64f, 1.1f)
-            p.tri(-0.34f, -0.60f, 0.56f, -0.28f, -0.34f, 0.04f)
-            p.line(-0.56f, 0.64f, 0.08f, 0.64f, 0.95f)
+            p.capLine(-0.36f, -0.58f, -0.36f, 0.64f, 1.10f)
+            p.dot(-0.36f, -0.66f, 0.09f)
+            p.quad(-0.32f, -0.58f, 0.58f, -0.44f, 0.46f, 0.04f, -0.32f, 0.00f)
+            p.capLine(-0.58f, 0.64f, 0.04f, 0.64f, 1.05f)
         }
         "cheats" -> {
             p.line(-0.56f, 0.44f, 0.56f, 0.44f, 1.05f)

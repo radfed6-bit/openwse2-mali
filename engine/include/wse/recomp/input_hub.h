@@ -32,6 +32,7 @@
 #include "wse/platform/mod_controls_detector.h"
 #include "wse/platform/rhi_geometry.h"
 #include "wse/platform/touch_icons.h"
+#include "wse/recomp/screen_menu_tap.h"
 #include "wse/recomp/session_replay.h"
 
 namespace wse::recomp::shim {
@@ -259,6 +260,7 @@ struct BattleContextFlags {
     static constexpr std::uint32_t kDialogChoices = 1U << 13;
     static constexpr std::uint32_t kPartyMovable = 1U << 14;
     static constexpr std::uint32_t kAltModeActive = 1U << 15;
+    static constexpr std::uint32_t kCrouching = 1U << 16;
 
     std::uint32_t value_mask = kOnFoot | kArmed | kHasWeapons | kHasShield | kHasTroops | kPartyMovable;
     // Bits set in `known_mask` are authoritative; unset bits fall back gracefully. Interact stays
@@ -1343,6 +1345,19 @@ public:
         battle_ctx_ = ctx;
     }
 
+    // Updates live on-screen tappable menu items discovered from Warband's native order labels,
+    // active in-battle presentations (including read-only server `B` menus & polls), and modal
+    // keyboard-driven presentations.
+    void set_screen_menu_items(std::vector<ScreenMenuItem> items) {
+        const std::lock_guard<std::mutex> lock(m_);
+        screen_menu_items_ = std::move(items);
+    }
+
+    [[nodiscard]] std::vector<ScreenMenuItem> screen_menu_items_snapshot() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return screen_menu_items_;
+    }
+
     [[nodiscard]] TouchScene current_scene() const {
         const std::lock_guard<std::mutex> lock(m_);
         return scene_;
@@ -2039,6 +2054,67 @@ public:
         const float idle_a = cfg_.opacity;
         const float press_a = std::min(0.92F, cfg_.opacity + 0.30F);
 
+        // 0. Subtle interactive affordance & tap feedback for live on-screen menu items
+        //    (Warband orders, NW custom orders, polls, and custom server B-menus).
+        if (!edit_mode_) {
+            const bool cursor_scene = (scene_ != TouchScene::battle && scene_ != TouchScene::orders);
+            const std::uint32_t now_ms = now_ms_locked();
+            int active_menu_idx = -1;
+            for (const auto& t : touches_) {
+                if (t.menu_item_index >= 0 && !t.dragged) {
+                    active_menu_idx = t.menu_item_index;
+                    break;
+                }
+            }
+            const float z = cursor_scene ? std::max(1.0F, menu_zoom_.zoom) : 1.0F;
+            auto emit_menu_box = [&](float x0, float y0, float x1, float y1, bool pressed_or_flash) {
+                if (x1 <= x0 + 2.0F || y1 <= y0 + 2.0F) return;
+                const float fill_a = pressed_or_flash ? 0.30F : 0.08F;
+                const float fr = pressed_or_flash ? th.active_rim_r : th.fill_r;
+                const float fg = pressed_or_flash ? th.active_rim_g : th.fill_g;
+                const float fb = pressed_or_flash ? th.active_rim_b : th.fill_b;
+                wse::platform::FeatherPen fill_pen{out_frame, base_vtx, fr, fg, fb, fill_a};
+                const float box_xy[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+                fill_pen.convex(box_xy, 4);
+
+                // Warm-gold left accent bar signals tappability without obscuring game text.
+                const float bar_w = std::clamp(short_side * 0.0055F, 3.0F, 5.5F);
+                const float bar_a = pressed_or_flash ? 0.95F : 0.58F;
+                wse::platform::FeatherPen bar_pen{out_frame, base_vtx,
+                                                  th.active_rim_r, th.active_rim_g, th.active_rim_b, bar_a};
+                const float bar_xy[8] = {x0, y0 + 2.0F, x0 + bar_w, y0 + 2.0F,
+                                         x0 + bar_w, y1 - 2.0F, x0, y1 - 2.0F};
+                bar_pen.convex(bar_xy, 4);
+
+                // Crisp whisper-thin bottom underline / active frame.
+                const float rim_a = pressed_or_flash ? 0.85F : 0.28F;
+                wse::platform::FeatherPen rim_pen{out_frame, base_vtx,
+                                                  th.active_rim_r, th.active_rim_g, th.active_rim_b, rim_a};
+                const float lw = pressed_or_flash ? 1.8F : 1.1F;
+                rim_pen.stroke(x0 + bar_w, y1, x1, y1, lw);
+                if (pressed_or_flash) {
+                    rim_pen.stroke(x0 + bar_w, y0, x1, y0, lw);
+                    rim_pen.stroke(x1, y0, x1, y1, lw);
+                }
+            };
+            for (std::size_t mi = 0U; mi < screen_menu_items_.size(); ++mi) {
+                const auto& item = screen_menu_items_[mi];
+                if (cursor_scene && item.is_clickable_widget) continue;
+                const float sx0 = (cursor_scene ? ((item.nx0 - menu_zoom_.pan_x) * z + 0.5F) : item.nx0) * w;
+                const float sy0 = (cursor_scene ? ((item.ny0 - menu_zoom_.pan_y) * z + 0.5F) : item.ny0) * h;
+                const float sx1 = (cursor_scene ? ((item.nx1 - menu_zoom_.pan_x) * z + 0.5F) : item.nx1) * w;
+                const float sy1 = (cursor_scene ? ((item.ny1 - menu_zoom_.pan_y) * z + 0.5F) : item.ny1) * h;
+                const bool is_hi = (static_cast<int>(mi) == active_menu_idx) ||
+                                   (now_ms < menu_flash_until_ms_ && item.dik_code == menu_flash_dik_);
+                emit_menu_box(std::clamp(sx0, 0.0F, w), std::clamp(sy0, 0.0F, h),
+                              std::clamp(sx1, 0.0F, w), std::clamp(sy1, 0.0F, h), is_hi);
+            }
+            if (now_ms < menu_flash_until_ms_ && screen_menu_items_.empty() && menu_flash_nx1_ > menu_flash_nx0_) {
+                emit_menu_box(menu_flash_nx0_ * w, menu_flash_ny0_ * h,
+                              menu_flash_nx1_ * w, menu_flash_ny1_ * h, true);
+            }
+        }
+
         // 1. Left virtual movement joystick (Battle & Orders scenes).
         if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
             const float sx = stick_center_px_x(w);
@@ -2048,17 +2124,37 @@ public:
             const float sr = short_side * 0.135F * cfg_.button_scale * aspect_button_scale(uw, uh);
             const bool active = (stick_pointer_ >= 0);
             const float a = active ? press_a : idle_a;
-            emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.55F);
-            emit_ring(out_frame, base_vtx, sx, sy, sr, 2.4F,
-                      active ? th.active_rim_r : th.rim_r,
-                      active ? th.active_rim_g : th.rim_g,
-                      active ? th.active_rim_b : th.rim_b, a * 0.90F);
+            const float rim_r = active ? th.active_rim_r : th.rim_r;
+            const float rim_g = active ? th.active_rim_g : th.rim_g;
+            const float rim_b = active ? th.active_rim_b : th.rim_b;
+            emit_disc(out_frame, base_vtx, sx + 1.5F, sy + 2.0F, sr + 2.0F, 0.02F, 0.02F, 0.03F, a * 0.36F);
+            emit_disc(out_frame, base_vtx, sx, sy, sr, th.fill_r, th.fill_g, th.fill_b, a * 0.54F);
+            emit_ring(out_frame, base_vtx, sx, sy, std::max(4.0F, sr - 3.5F), 1.1F,
+                      th.icon_r, th.icon_g, th.icon_b, a * 0.18F);
+            emit_ring(out_frame, base_vtx, sx, sy, sr, active ? 2.6F : 2.1F, rim_r, rim_g, rim_b, a * 0.90F);
+            // Subtle cardinal compass pips inside the stick rim.
+            const float pip_r = std::max(1.8F, sr * 0.038F);
+            const float pip_off = sr * 0.80F;
+            emit_disc(out_frame, base_vtx, sx, sy - pip_off, pip_r, rim_r, rim_g, rim_b, a * 0.55F);
+            emit_disc(out_frame, base_vtx, sx, sy + pip_off, pip_r, rim_r, rim_g, rim_b, a * 0.55F);
+            emit_disc(out_frame, base_vtx, sx - pip_off, sy, pip_r, rim_r, rim_g, rim_b, a * 0.55F);
+            emit_disc(out_frame, base_vtx, sx + pip_off, sy, pip_r, rim_r, rim_g, rim_b, a * 0.55F);
             const float kx = sx + stick_dx_ * sr * 0.72F;
             const float ky = sy + stick_dy_ * sr * 0.72F;
-            emit_disc(out_frame, base_vtx, kx, ky, sr * 0.36F,
+            const float kr = sr * 0.36F;
+            emit_disc(out_frame, base_vtx, kx + 1.2F, ky + 1.6F, kr + 1.0F, 0.02F, 0.02F, 0.03F, a * 0.45F);
+            emit_disc(out_frame, base_vtx, kx, ky, kr,
+                      active ? th.active_fill_r : th.fill_r,
+                      active ? th.active_fill_g : th.fill_g,
+                      active ? th.active_fill_b : th.fill_b, std::min(0.95F, a * 0.92F));
+            emit_ring(out_frame, base_vtx, kx, ky, kr, 2.0F,
                       active ? th.active_rim_r : th.icon_r,
                       active ? th.active_rim_g : th.icon_g,
-                      active ? th.active_rim_b : th.icon_b, a * 0.88F);
+                      active ? th.active_rim_b : th.icon_b, std::min(0.98F, a * 0.96F));
+            emit_disc(out_frame, base_vtx, kx, ky, kr * 0.34F,
+                      active ? th.active_icon_r : th.icon_r,
+                      active ? th.active_icon_g : th.icon_g,
+                      active ? th.active_icon_b : th.icon_b, a * 0.75F);
         }
 
         // 2. Scene-filtered & context-gated touch buttons + vector icons & optional crisp names.
@@ -2073,7 +2169,9 @@ public:
 
             const bool alt_active = (btn.id == "weapon_mode") &&
                                     battle_ctx_.test_or_default(BattleContextFlags::kAltModeActive, false);
-            const bool hi = btn.pressed || btn.latched || alt_active;
+            const bool crouch_active = (btn.id == "crouch") &&
+                                       battle_ctx_.test_or_default(BattleContextFlags::kCrouching, false);
+            const bool hi = btn.pressed || btn.latched || alt_active || crouch_active;
             const bool gold_cheat = btn.is_cheat || btn.id == "cheat_menu";
             const bool eff_enabled = btn.enabled;
             const float alpha = !eff_enabled ? (idle_a * 0.32F) : (hi ? press_a : idle_a);
@@ -2088,8 +2186,16 @@ public:
                 rim_r = btn.custom_rim_r; rim_g = btn.custom_rim_g; rim_b = btn.custom_rim_b;
             }
 
-            emit_disc(out_frame, base_vtx, bx, by, br, fill_r, fill_g, fill_b, alpha * 0.70F);
-            emit_ring(out_frame, base_vtx, bx, by, br, hi ? 2.8F : 2.0F, rim_r, rim_g, rim_b, alpha * 0.95F);
+            // Soft drop shadow + dark iron medallion fill + subtle inner metallic bevel + crisp rim.
+            emit_disc(out_frame, base_vtx, bx + 1.4F, by + 1.9F, br + 1.6F, 0.02F, 0.02F, 0.03F, alpha * 0.46F);
+            emit_disc(out_frame, base_vtx, bx, by, br, fill_r, fill_g, fill_b, alpha * 0.74F);
+            if (br > 16.0F) {
+                emit_ring(out_frame, base_vtx, bx, by, br - 3.0F, 1.05F,
+                          hi ? th.active_icon_r : th.icon_r,
+                          hi ? th.active_icon_g : th.icon_g,
+                          hi ? th.active_icon_b : th.icon_b, alpha * (hi ? 0.30F : 0.16F));
+            }
+            emit_ring(out_frame, base_vtx, bx, by, br, hi ? 2.8F : 2.1F, rim_r, rim_g, rim_b, alpha * 0.96F);
 
             // Slide-to-attack visual swing direction indicator arc on the Attack button.
             if (btn.action == OverlayActionKind::slide_attack && attack_slide_active_) {
@@ -2099,22 +2205,34 @@ public:
                           th.active_rim_r, th.active_rim_g, th.active_rim_b, 0.95F);
             }
 
-            const float icon_a = btn.enabled ? std::min(1.0F, alpha + 0.25F) : alpha;
+            const float icon_a = btn.enabled ? std::min(1.0F, alpha + 0.28F) : alpha;
             const float ic_r = hi ? th.active_icon_r : th.icon_r;
             const float ic_g = hi ? th.active_icon_g : th.icon_g;
             const float ic_b = hi ? th.active_icon_b : th.icon_b;
-            if (!btn.custom_icon) {
-                const wse::platform::TouchIconId icon = resolved_icon_locked(btn);
-                const float icon_r = br * 0.56F;
+            const wse::platform::TouchIconId icon = resolved_icon_locked(btn);
+            const bool centered_keycap = (!btn.custom_icon && icon == wse::platform::TouchIconId::none && !btn.label.empty());
+            if (!btn.custom_icon && icon != wse::platform::TouchIconId::none) {
+                const float icon_r = br * 0.58F;
+                // Subtle charcoal shadow behind icon guarantees crisp contrast over bright sky & snow.
+                wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx + 1.1F, by + 1.4F, icon_r,
+                                               0.03F, 0.03F, 0.04F, icon_a * 0.50F);
                 wse::platform::emit_touch_icon(out_frame, base_vtx, icon, bx, by, icon_r,
                                                ic_r, ic_g, ic_b, icon_a);
+            } else if (centered_keycap) {
+                const float ch = std::clamp(br * 0.78F, 12.0F, 22.0F);
+                wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx + 1.0F, by + 1.2F, ch,
+                                                0.03F, 0.03F, 0.04F, icon_a * 0.55F);
+                wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, by, ch,
+                                                ic_r, ic_g, ic_b, std::min(0.98F, icon_a));
             }
-            if ((cfg_.show_button_labels || scene_ == TouchScene::orders) && !btn.label.empty()) {
+            if (!centered_keycap && (cfg_.show_button_labels || scene_ == TouchScene::orders) && !btn.label.empty()) {
                 const float ch = std::clamp(short_side * 0.022F, 11.0F, 15.0F);
                 const float ly = (by + br + ch * 0.95F < h - 4.0F) ? (by + br + ch * 0.72F)
                                                                    : (by - br - ch * 0.72F);
+                wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx + 1.0F, ly + 1.0F, ch,
+                                                0.03F, 0.03F, 0.04F, std::min(0.65F, icon_a * 0.60F));
                 wse::platform::emit_touch_label(out_frame, base_vtx, btn.label, bx, ly, ch,
-                                                ic_r, ic_g, ic_b, std::min(0.95F, icon_a));
+                                                ic_r, ic_g, ic_b, std::min(0.96F, icon_a));
             }
         }
 
@@ -2161,7 +2279,9 @@ private:
         float start_y = 0.0F;
         float last_x = 0.0F;
         float last_y = 0.0F;
-        int button_index = -1;  // index into `buttons_` if bound to a button
+        int button_index = -1;     // index into `buttons_` if bound to a button
+        int menu_item_index = -1;  // index into `screen_menu_items_` if finger landed on a menu row
+        std::uint8_t menu_item_dik = 0U;
         bool is_stick = false;
         bool is_look = false;
         bool is_cursor = false;
@@ -2411,7 +2531,46 @@ private:
         set_map_pan_key_locked(map_pan_d_, dik::kD, nx < -kAxisThresh);
     }
 
-    void handle_pointer_down_locked(int pointer_id, float x_px, float y_px, float, float,
+    // Hit-tests live on-screen menu items in normalized game backbuffer coords [0..1]x[0..1].
+    [[nodiscard]] int hit_test_screen_menu_locked(float nx, float ny, bool cursor_scene) const noexcept {
+        if (screen_menu_items_.empty()) return -1;
+        float gx = nx;
+        float gy = ny;
+        if (cursor_scene) {
+            const float z = std::max(1.0F, menu_zoom_.zoom);
+            gx = std::clamp(menu_zoom_.pan_x + (nx - 0.5F) / z, 0.0F, 1.0F);
+            gy = std::clamp(menu_zoom_.pan_y + (ny - 0.5F) / z, 0.0F, 1.0F);
+        }
+        int best = -1;
+        float best_area = 1e9F;
+        for (std::size_t i = 0U; i < screen_menu_items_.size(); ++i) {
+            const auto& it = screen_menu_items_[i];
+            if (cursor_scene && it.is_clickable_widget) continue;
+            if (gx >= it.nx0 && gx <= it.nx1 && gy >= it.ny0 && gy <= it.ny1) {
+                const float area = (it.nx1 - it.nx0) * (it.ny1 - it.ny0);
+                if (area < best_area) {
+                    best_area = area;
+                    best = static_cast<int>(i);
+                }
+            }
+        }
+        return best;
+    }
+
+    void trigger_screen_menu_tap_locked(std::uint8_t dik_code, const ScreenMenuItem* item_opt) {
+        if (dik_code == 0U) return;
+        menu_flash_dik_ = dik_code;
+        if (item_opt != nullptr) {
+            menu_flash_nx0_ = item_opt->nx0;
+            menu_flash_ny0_ = item_opt->ny0;
+            menu_flash_nx1_ = item_opt->nx1;
+            menu_flash_ny1_ = item_opt->ny1;
+        }
+        menu_flash_until_ms_ = now_ms_locked() + 180U;
+        enqueue_key_macro_locked(dik_code);
+    }
+
+    void handle_pointer_down_locked(int pointer_id, float x_px, float y_px, float nx, float ny,
                                     std::string& out_ui_action, int& out_move_cx, int& out_move_cy,
                                     int& out_flush_btn, int& out_flush_cx, int& out_flush_cy) {
         // If a system gesture or freeform/fullscreen transition swallowed ACTION_UP/ACTION_CANCEL,
@@ -2482,9 +2641,17 @@ private:
             }
         }
 
-        // 3. In Battle / Orders: any remaining touch drives drag-to-look camera.
+        // 3. In Battle / Orders: check live on-screen menu items (orders, polls, custom server
+        //    B-menus) before defaulting to drag-to-look. A short stationary tap triggers the
+        //    item's hotkey without moving the camera; dragging beyond slop hands off smoothly to look!
         if (scene_ == TouchScene::battle || scene_ == TouchScene::orders) {
             t.is_look = true;
+            t.down_ms = now_ms_locked();
+            const int m_idx = hit_test_screen_menu_locked(nx, ny, false);
+            if (m_idx >= 0) {
+                t.menu_item_index = m_idx;
+                t.menu_item_dik = screen_menu_items_[static_cast<std::size_t>(m_idx)].dik_code;
+            }
             touches_.push_back(t);
             return;
         }
@@ -2659,6 +2826,17 @@ private:
         }
 
         if (t->is_look) {
+            if (t->menu_item_index >= 0) {
+                const float menu_slop = std::max(22.0F, short_side * 0.026F);
+                const float total_dx = x_px - t->start_x;
+                const float total_dy = y_px - t->start_y;
+                if (total_dx * total_dx + total_dy * total_dy <= menu_slop * menu_slop) {
+                    return;  // Keep camera rock-steady while finger taps a menu item.
+                }
+                t->menu_item_index = -1;
+                t->menu_item_dik = 0U;
+                t->dragged = true;
+            }
             const float sens = 0.85F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
             const int prev_mdx = mouse_dx_;
             const int prev_mdy = mouse_dy_;
@@ -2788,6 +2966,16 @@ private:
                 }
                 return;
             }
+            if (t.is_look) {
+                if (!canceled && !t.dragged && t.menu_item_index >= 0 && t.menu_item_dik != 0U) {
+                    const ScreenMenuItem* item_ptr =
+                        (static_cast<std::size_t>(t.menu_item_index) < screen_menu_items_.size())
+                            ? &screen_menu_items_[static_cast<std::size_t>(t.menu_item_index)]
+                            : nullptr;
+                    trigger_screen_menu_tap_locked(t.menu_item_dik, item_ptr);
+                }
+                return;
+            }
             if (t.is_cursor) {
                 clear_map_pan_keys_locked();
                 if (two_finger_rmb_ && count_cursor_touches_locked() < 2U) {
@@ -2819,13 +3007,22 @@ private:
                     park_frames_ = parks_cursor_locked() ? kParkCursorFrames : 0;
                     return;
                 }
-                // Record clean single taps for double-tap RMB detection on World Map.
+                // Record clean single taps for double-tap RMB detection on World Map, and fire
+                // keyboard-driven presentation menu hotkeys when tapping pure text overlays.
                 if (!t.dragged && !t.is_double_tap) {
                     if (scene_ == TouchScene::campaign_map) {
                         map_last_tap_ms_ = now_ms_locked();
                         map_last_tap_x_ = t.start_x;
                         map_last_tap_y_ = t.start_y;
                         map_last_tap_valid_ = true;
+                    } else if (screen_w_ > 0 && screen_h_ > 0) {
+                        const float snx = std::clamp(t.start_x / static_cast<float>(screen_w_), 0.0F, 1.0F);
+                        const float sny = std::clamp(t.start_y / static_cast<float>(screen_h_), 0.0F, 1.0F);
+                        const int m_idx = hit_test_screen_menu_locked(snx, sny, true);
+                        if (m_idx >= 0) {
+                            const auto& it = screen_menu_items_[static_cast<std::size_t>(m_idx)];
+                            trigger_screen_menu_tap_locked(it.dik_code, &it);
+                        }
                     }
                 }
                 // Keep quick taps (and press-at-start drags whose LMB press has not fired yet)
@@ -4084,8 +4281,9 @@ private:
         add({"chat", "Chat", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kT, 0, false, false, 0.315F, 0.095F, 0.088F});
         add({"chat_team", "Team", TouchScene::battle, Icon::chat_bubble, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
 
-        // Orders F1-F6 command sub-pad (covers full Native & NW Commander Battle orders:
-        // Movement/Formation/Fire + 1-5 Rows, Volley Fire, Stand Closer, Spread Out, Mount/Dismount).
+        // Orders F1-F6 command sub-pad + compact 1..9, 0 division / custom-menu keycap strip
+        // (covers Native & NW Commander Battle orders AND acts as a universal fallback keypad
+        // for any exotic server menu rendered only via chat log or texture bitmap).
         add({"orders_up", "F1", TouchScene::orders, Icon::arrow_up, OverlayActionKind::key_hold, dik::kF1, 0, false, false, 0.72F, 0.44F, 0.106F});
         add({"orders_down", "F2", TouchScene::orders, Icon::arrow_down, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.82F, 0.44F, 0.106F});
         add({"orders_choose", "F3", TouchScene::orders, Icon::arrow_right, OverlayActionKind::key_hold, dik::kF3, 0, false, false, 0.92F, 0.44F, 0.106F});
@@ -4093,6 +4291,24 @@ private:
         add({"orders_f5", "F5", TouchScene::orders, Icon::formation_wall, OverlayActionKind::key_hold, dik::kF5, 0, false, false, 0.82F, 0.62F, 0.106F});
         add({"orders_f6", "F6", TouchScene::orders, Icon::crosshair, OverlayActionKind::key_hold, dik::kF6, 0, false, false, 0.92F, 0.62F, 0.106F});
         add({"orders_back", "Back", TouchScene::orders, Icon::arrow_left, OverlayActionKind::orders_close, 0, 0, false, false, 0.82F, 0.80F, 0.106F});
+        {
+            static constexpr std::uint8_t kNumDiks[10] = {
+                dik::k1, dik::k2, dik::k3, dik::k4, dik::k5,
+                dik::k6, dik::k7, dik::k8, dik::k9, dik::k0
+            };
+            static constexpr const char* kNumIds[10] = {
+                "orders_num_1", "orders_num_2", "orders_num_3", "orders_num_4", "orders_num_5",
+                "orders_num_6", "orders_num_7", "orders_num_8", "orders_num_9", "orders_num_0"
+            };
+            static constexpr const char* kNumLabels[10] = {
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"
+            };
+            for (int n = 0; n < 10; ++n) {
+                const float nx = 0.175F + static_cast<float>(n) * 0.078F;
+                add({kNumIds[n], kNumLabels[n], TouchScene::orders, Icon::none, OverlayActionKind::key_hold,
+                     kNumDiks[n], 0, false, false, nx, 0.145F, 0.072F});
+            }
+        }
 
         // Campaign Map controls (lifted above Warband's bottom toolbar and bottom-right Date/Gold bar)
         add({"stop_rest", "Rest", TouchScene::campaign_map, Icon::hourglass, OverlayActionKind::map_stop_rest, dik::kSpace, 0, false, false, 0.065F, 0.72F, 0.108F});
@@ -4190,6 +4406,13 @@ private:
     bool xinput_enabled_ = true;
 
     std::vector<TouchButtonSpec> buttons_;
+    std::vector<ScreenMenuItem> screen_menu_items_;
+    std::uint8_t menu_flash_dik_ = 0U;
+    float menu_flash_nx0_ = 0.0F;
+    float menu_flash_ny0_ = 0.0F;
+    float menu_flash_nx1_ = 0.0F;
+    float menu_flash_ny1_ = 0.0F;
+    std::uint32_t menu_flash_until_ms_ = 0U;
     std::size_t extra_start_index_ = 0U;
     std::vector<ActiveTouch> touches_;
     int stick_pointer_ = -1;

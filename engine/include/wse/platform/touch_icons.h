@@ -421,6 +421,20 @@ struct IconPen {
         pen.convex(xy, 3);
     }
 
+    void quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+        const float xy[8] = {cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r,
+                             cx + x2 * r, cy + y2 * r, cx + x3 * r, cy + y3 * r};
+        pen.convex(xy, 4);
+    }
+
+    void poly5(float x0, float y0, float x1, float y1, float x2, float y2,
+               float x3, float y3, float x4, float y4) {
+        const float xy[10] = {cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r,
+                              cx + x2 * r, cy + y2 * r, cx + x3 * r, cy + y3 * r,
+                              cx + x4 * r, cy + y4 * r};
+        pen.convex(xy, 5);
+    }
+
     void rect(float x0, float y0, float x1, float y1) {
         const float xy[8] = {cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y0 * r,
                              cx + x1 * r, cy + y1 * r, cx + x0 * r, cy + y1 * r};
@@ -429,6 +443,15 @@ struct IconPen {
 
     void line(float x0, float y0, float x1, float y1, float width_scale = 1.0F) {
         pen.stroke(cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, stroke * width_scale);
+    }
+
+    // Rounded-cap stroke so jointed silhouettes (shields, hands, scrolls, bubbles) never split at corners.
+    void cap_line(float x0, float y0, float x1, float y1, float width_scale = 1.0F) {
+        const float w = stroke * width_scale;
+        pen.stroke(cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, w);
+        const float cap_r = 0.5F * w;
+        pen.disc(cx + x0 * r, cy + y0 * r, cap_r);
+        pen.disc(cx + x1 * r, cy + y1 * r, cap_r);
     }
 
     void dot(float nx, float ny, float rad_norm) {
@@ -441,13 +464,26 @@ struct IconPen {
         pen.band(cx + nx * r, cy + ny * r, r_in, rad_norm * r + half, 0.0F, 2.0F * kIconPi, true);
     }
 
-    void shield_outline(float scale = 1.0F) {
+    void shield_outline(float scale = 1.0F, float ox = 0.0F, float oy = 0.0F) {
         const float s = scale;
-        line(-0.58F * s, -0.65F * s, 0.58F * s, -0.65F * s);
-        line(-0.58F * s, -0.65F * s, -0.52F * s, 0.12F * s);
-        line(0.58F * s, -0.65F * s, 0.52F * s, 0.12F * s);
-        line(-0.52F * s, 0.12F * s, 0.0F, 0.78F * s);
-        line(0.52F * s, 0.12F * s, 0.0F, 0.78F * s);
+        cap_line(ox - 0.58F * s, oy - 0.62F * s, ox + 0.58F * s, oy - 0.62F * s, 1.05F);
+        cap_line(ox - 0.58F * s, oy - 0.62F * s, ox - 0.52F * s, oy + 0.08F * s, 1.05F);
+        cap_line(ox + 0.58F * s, oy - 0.62F * s, ox + 0.52F * s, oy + 0.08F * s, 1.05F);
+        cap_line(ox - 0.52F * s, oy + 0.08F * s, ox, oy + 0.76F * s, 1.05F);
+        cap_line(ox + 0.52F * s, oy + 0.08F * s, ox, oy + 0.76F * s, 1.05F);
+    }
+
+    // Stylized horse head silhouette placed around `(ox, oy)` scaled by `s` (used for Mount / Dismount / Whistle).
+    void horse_head(float ox, float oy, float s) {
+        // Tapered neck + arched crest.
+        quad(ox - 0.34F * s, oy + 0.58F * s, ox - 0.24F * s, oy - 0.34F * s,
+             ox + 0.08F * s, oy - 0.28F * s, ox + 0.02F * s, oy + 0.58F * s);
+        // Sculpted muzzle & jaw.
+        quad(ox - 0.20F * s, oy - 0.34F * s, ox + 0.08F * s, oy - 0.38F * s,
+             ox + 0.44F * s, oy - 0.06F * s, ox + 0.24F * s, oy + 0.12F * s);
+        // Pointed ears.
+        tri(ox - 0.22F * s, oy - 0.32F * s, ox - 0.28F * s, oy - 0.66F * s, ox - 0.04F * s, oy - 0.38F * s);
+        tri(ox - 0.08F * s, oy - 0.34F * s, ox - 0.02F * s, oy - 0.62F * s, ox + 0.08F * s, oy - 0.34F * s);
     }
 
     // An arc of the ring at (nx, ny), from deg0 to deg1 (clockwise from 3 o'clock, y down).
@@ -510,287 +546,323 @@ inline void emit_touch_icon(GeometryFrame& frame,
 
     switch (icon) {
     case TouchIconId::sword:
-        // Diagonal blade + crossguard + pommel.
-        p.line(-0.55F, 0.55F, 0.62F, -0.62F, 1.25F);
-        p.tri(0.48F, -0.68F, 0.74F, -0.74F, 0.68F, -0.48F);
-        p.line(-0.42F, 0.08F, -0.08F, 0.42F, 1.15F);
-        p.dot(-0.62F, 0.62F, 0.12F);
+        // Sculpted tapered broadsword/saber blade + winged crossguard + grip + diamond pommel.
+        p.poly5(-0.24F, 0.12F, 0.44F, -0.64F, 0.74F, -0.74F, 0.64F, -0.44F, -0.12F, 0.24F);
+        p.quad(-0.52F, -0.02F, -0.40F, -0.14F, 0.14F, 0.40F, 0.02F, 0.52F);
+        p.cap_line(-0.24F, 0.24F, -0.54F, 0.54F, 1.35F);
+        p.quad(-0.62F, 0.48F, -0.48F, 0.62F, -0.62F, 0.76F, -0.76F, 0.62F);
         break;
     case TouchIconId::shield:
+        // Heraldic heater shield with joined rim, central boss crest, and vertical ridge.
         p.shield_outline(1.0F);
-        p.line(0.0F, -0.45F, 0.0F, 0.50F, 0.8F);
+        p.cap_line(0.0F, -0.54F, 0.0F, 0.56F, 0.85F);
+        p.cap_line(-0.36F, -0.14F, 0.36F, -0.14F, 0.80F);
+        p.quad(0.0F, -0.32F, 0.16F, -0.14F, 0.0F, 0.04F, -0.16F, -0.14F);
         break;
     case TouchIconId::boot_kick:
-        // Simple boot silhouette + forward strike lines.
-        p.line(-0.50F, -0.55F, -0.22F, 0.25F, 1.25F);
-        p.line(-0.22F, 0.25F, 0.42F, 0.32F, 1.35F);
-        p.line(0.45F, -0.15F, 0.78F, -0.25F, 0.85F);
-        p.line(0.50F, 0.10F, 0.82F, 0.10F, 0.85F);
+        // Armored infantry boot kicking forward + shockwave arc & motion lines.
+        p.quad(-0.56F, -0.60F, -0.18F, -0.52F, -0.04F, 0.14F, -0.36F, 0.20F);
+        p.poly5(-0.36F, 0.20F, -0.04F, 0.14F, 0.38F, 0.24F, 0.42F, 0.44F, -0.30F, 0.48F);
+        p.rect(-0.32F, 0.46F, -0.08F, 0.58F);
+        p.arc(0.32F, 0.16F, 0.42F, -52.0F, 34.0F, 0.90F);
+        p.cap_line(0.46F, -0.18F, 0.74F, -0.30F, 0.80F);
+        p.cap_line(0.52F, 0.16F, 0.80F, 0.16F, 0.80F);
         break;
     case TouchIconId::jump_arrow:
-        p.line(0.0F, 0.58F, 0.0F, -0.58F, 1.15F);
-        p.chevron(0.0F, -0.35F, 0.0F, -1.0F, 0.42F);
-        p.line(-0.48F, 0.68F, 0.48F, 0.68F, 0.9F);
+        // Bold soaring arrow with filled triangular tip, tapered shaft, lift chevron, and ground bar.
+        p.tri(0.0F, -0.76F, -0.44F, -0.22F, 0.44F, -0.22F);
+        p.quad(-0.14F, -0.24F, 0.14F, -0.24F, 0.10F, 0.44F, -0.10F, 0.44F);
+        p.cap_line(-0.36F, 0.32F, 0.0F, 0.06F, 0.80F);
+        p.cap_line(0.36F, 0.32F, 0.0F, 0.06F, 0.80F);
+        p.cap_line(-0.50F, 0.68F, 0.50F, 0.68F, 0.95F);
         break;
     case TouchIconId::hand_use:
-        // Open palm ring + 4 short fingers (minimalist interact glyph).
-        p.ring(0.0F, 0.22F, 0.36F, 1.0F);
-        p.line(-0.30F, -0.12F, -0.34F, -0.52F, 0.95F);
-        p.line(-0.10F, -0.18F, -0.10F, -0.68F, 0.95F);
-        p.line(0.12F, -0.18F, 0.14F, -0.65F, 0.95F);
-        p.line(0.32F, -0.06F, 0.40F, -0.46F, 0.95F);
+        // Crisp open raised hand silhouette (rounded palm + thumb + 4 proportional fingers).
+        p.quad(-0.32F, 0.04F, 0.34F, 0.04F, 0.28F, 0.56F, -0.26F, 0.56F);
+        p.dot(0.01F, 0.34F, 0.28F);
+        p.cap_line(-0.28F, 0.06F, -0.32F, -0.44F, 1.05F);
+        p.cap_line(-0.09F, 0.02F, -0.09F, -0.66F, 1.05F);
+        p.cap_line(0.11F, 0.02F, 0.12F, -0.62F, 1.05F);
+        p.cap_line(0.30F, 0.10F, 0.36F, -0.40F, 1.00F);
+        p.cap_line(-0.30F, 0.34F, -0.58F, 0.06F, 1.05F);
         break;
     case TouchIconId::horse_mount:
-        // Stirrup / saddle arch + upward arrow.
-        p.line(-0.55F, 0.45F, 0.55F, 0.45F, 1.1F);
-        p.line(-0.45F, 0.45F, -0.35F, -0.05F, 1.0F);
-        p.line(0.45F, 0.45F, 0.35F, -0.05F, 1.0F);
-        p.line(0.0F, 0.15F, 0.0F, -0.62F, 1.05F);
-        p.chevron(0.0F, -0.45F, 0.0F, -1.0F, 0.34F);
+        // Stylized horse head on the left + bold upward mount arrow on the right.
+        p.horse_head(-0.24F, 0.08F, 0.92F);
+        p.tri(0.50F, -0.66F, 0.22F, -0.26F, 0.78F, -0.26F);
+        p.rect(0.41F, -0.28F, 0.59F, 0.44F);
         break;
     case TouchIconId::horse_dismount:
-        // Saddle line + downward arrow.
-        p.line(-0.55F, -0.48F, 0.55F, -0.48F, 1.1F);
-        p.line(0.0F, -0.22F, 0.0F, 0.58F, 1.05F);
-        p.chevron(0.0F, 0.40F, 0.0F, 1.0F, 0.36F);
+        // Stylized horse head on the left + bold downward dismount arrow on the right.
+        p.horse_head(-0.24F, -0.04F, 0.92F);
+        p.rect(0.41F, -0.44F, 0.59F, 0.28F);
+        p.tri(0.50F, 0.66F, 0.22F, 0.26F, 0.78F, 0.26F);
         break;
     case TouchIconId::crosshair:
+        // Precision optical brass sight: outer ring, cardinal cross ticks, center bead.
         p.ring(0.0F, 0.0F, 0.56F, 0.95F);
-        p.line(0.0F, -0.82F, 0.0F, -0.34F, 0.9F);
-        p.line(0.0F, 0.34F, 0.0F, 0.82F, 0.9F);
-        p.line(-0.82F, 0.0F, -0.34F, 0.0F, 0.9F);
-        p.line(0.34F, 0.0F, 0.82F, 0.0F, 0.9F);
-        p.dot(0.0F, 0.0F, 0.10F);
+        p.cap_line(0.0F, -0.80F, 0.0F, -0.36F, 0.95F);
+        p.cap_line(0.0F, 0.36F, 0.0F, 0.80F, 0.95F);
+        p.cap_line(-0.80F, 0.0F, -0.36F, 0.0F, 0.95F);
+        p.cap_line(0.36F, 0.0F, 0.80F, 0.0F, 0.95F);
+        p.dot(0.0F, 0.0F, 0.13F);
         break;
     case TouchIconId::switch_weapon:
-        // Two opposite curved/diagonal cycle arrows around a short blade.
-        p.line(-0.45F, -0.42F, 0.45F, -0.42F, 1.0F);
-        p.chevron(0.35F, -0.42F, 1.0F, 0.0F, 0.25F);
-        p.line(0.45F, 0.42F, -0.45F, 0.42F, 1.0F);
-        p.chevron(-0.35F, 0.42F, -1.0F, 0.0F, 0.25F);
-        p.line(-0.22F, 0.18F, 0.22F, -0.18F, 0.95F);
+        // Twin opposing circular swap arcs with solid arrowheads framing a diagonal blade.
+        p.arc(0.0F, 0.0F, 0.62F, -148.0F, -24.0F, 1.00F);
+        p.tri(0.68F, -0.22F, 0.36F, -0.40F, 0.58F, -0.56F);
+        p.arc(0.0F, 0.0F, 0.62F, 32.0F, 156.0F, 1.00F);
+        p.tri(-0.68F, 0.22F, -0.36F, 0.40F, -0.58F, 0.56F);
+        p.poly5(-0.24F, 0.24F, 0.16F, -0.26F, 0.30F, -0.30F, 0.26F, -0.16F, -0.14F, 0.30F);
+        p.cap_line(-0.30F, 0.12F, -0.12F, 0.30F, 0.85F);
         break;
     case TouchIconId::next_shield:
-        p.shield_outline(0.75F);
-        p.chevron(0.55F, 0.0F, 1.0F, 0.0F, 0.28F);
+        p.shield_outline(0.76F, -0.14F, 0.02F);
+        p.arc(0.04F, 0.0F, 0.64F, -48.0F, 48.0F, 0.95F);
+        p.tri(0.56F, 0.54F, 0.34F, 0.34F, 0.68F, 0.26F);
         break;
     case TouchIconId::weapon_mode:
-        // Double-ended spear/toggle glyph.
-        p.line(-0.60F, 0.60F, 0.60F, -0.60F, 1.1F);
-        p.chevron(0.45F, -0.45F, 0.707F, -0.707F, 0.30F);
-        p.chevron(-0.45F, 0.45F, -0.707F, 0.707F, 0.30F);
+        // Musket barrel + fixed triangular socket bayonet + compact mode-flip arrows.
+        // Wooden stock butt & tapered barrel along bottom-left -> center-top-right.
+        p.quad(-0.74F, 0.50F, -0.60F, 0.34F, -0.34F, 0.42F, -0.58F, 0.68F);
+        p.quad(-0.50F, 0.38F, 0.16F, -0.28F, 0.26F, -0.18F, -0.40F, 0.48F);
+        // Socket ring + sharp needle bayonet blade extending from muzzle.
+        p.cap_line(0.14F, -0.26F, 0.28F, -0.12F, 0.95F);
+        p.tri(0.22F, -0.26F, 0.76F, -0.76F, 0.36F, -0.18F);
+        // Subtle twin mode-swap arrows flanking the weapon.
+        p.tri(-0.56F, -0.56F, -0.22F, -0.56F, -0.56F, -0.22F);
+        p.tri(0.56F, 0.56F, 0.22F, 0.56F, 0.56F, 0.22F);
         break;
     case TouchIconId::crouch:
-        // Downward knee/body silhouette.
-        p.dot(0.0F, -0.48F, 0.18F);
-        p.line(0.0F, -0.22F, -0.28F, 0.22F, 1.15F);
-        p.line(-0.28F, 0.22F, 0.38F, 0.22F, 1.15F);
-        p.line(0.38F, 0.22F, 0.38F, 0.62F, 1.15F);
-        p.line(-0.55F, 0.68F, 0.55F, 0.68F, 0.85F);
+        // Clear kneeling / crouching infantry soldier silhouette + ground line.
+        p.dot(0.10F, -0.52F, 0.17F);
+        p.quad(-0.04F, -0.30F, 0.20F, -0.26F, 0.02F, 0.16F, -0.20F, 0.12F);
+        // Forward bent thigh & shin.
+        p.cap_line(-0.02F, 0.12F, 0.36F, 0.14F, 1.20F);
+        p.cap_line(0.36F, 0.14F, 0.34F, 0.54F, 1.15F);
+        // Rear crouched knee & boot.
+        p.cap_line(-0.14F, 0.14F, -0.38F, 0.44F, 1.15F);
+        p.cap_line(-0.38F, 0.44F, -0.10F, 0.54F, 1.05F);
+        // Ground bar + subtle downward stance cue.
+        p.cap_line(-0.56F, 0.68F, 0.56F, 0.68F, 0.85F);
+        p.tri(-0.46F, -0.18F, -0.62F, -0.40F, -0.30F, -0.40F);
         break;
     case TouchIconId::drop_item:
-        p.line(0.0F, -0.62F, 0.0F, 0.26F, 1.05F);
-        p.chevron(0.0F, 0.14F, 0.0F, 1.0F, 0.34F);
-        p.line(-0.56F, 0.58F, 0.56F, 0.58F, 1.05F);
-        p.line(-0.56F, 0.36F, -0.56F, 0.58F, 1.0F);
-        p.line(0.56F, 0.36F, 0.56F, 0.58F, 1.0F);
+        // Bold downward drop arrow into a clean beveled open tray.
+        p.rect(-0.10F, -0.66F, 0.10F, 0.04F);
+        p.tri(0.0F, 0.34F, -0.36F, -0.04F, 0.36F, -0.04F);
+        p.cap_line(-0.58F, 0.32F, -0.58F, 0.62F, 1.05F);
+        p.cap_line(-0.58F, 0.62F, 0.58F, 0.62F, 1.05F);
+        p.cap_line(0.58F, 0.62F, 0.58F, 0.32F, 1.05F);
         break;
     case TouchIconId::eye_cam:
-        p.line(-0.72F, 0.0F, 0.0F, -0.46F, 1.0F);
-        p.line(0.0F, -0.46F, 0.72F, 0.0F, 1.0F);
-        p.line(-0.72F, 0.0F, 0.0F, 0.46F, 1.0F);
-        p.line(0.0F, 0.46F, 0.72F, 0.0F, 1.0F);
-        p.dot(0.0F, 0.0F, 0.22F);
+        // Smooth true curved almond eye + iris ring + solid pupil.
+        p.arc(0.0F, 0.44F, 0.84F, -142.0F, -38.0F, 1.05F);
+        p.arc(0.0F, -0.44F, 0.84F, 38.0F, 142.0F, 1.05F);
+        p.dot(-0.66F, 0.0F, 0.07F);
+        p.dot(0.66F, 0.0F, 0.07F);
+        p.ring(0.0F, 0.0F, 0.28F, 0.90F);
+        p.dot(0.0F, 0.0F, 0.13F);
         break;
     case TouchIconId::door_exit:
-        p.line(-0.48F, -0.62F, 0.18F, -0.62F, 1.0F);
-        p.line(-0.48F, -0.62F, -0.48F, 0.62F, 1.0F);
-        p.line(-0.48F, 0.62F, 0.18F, 0.62F, 1.0F);
-        p.line(-0.08F, 0.0F, 0.68F, 0.0F, 1.1F);
-        p.chevron(0.52F, 0.0F, 1.0F, 0.0F, 0.32F);
+        p.cap_line(-0.52F, -0.62F, 0.14F, -0.62F, 1.05F);
+        p.cap_line(-0.52F, -0.62F, -0.52F, 0.62F, 1.05F);
+        p.cap_line(-0.52F, 0.62F, 0.14F, 0.62F, 1.05F);
+        p.rect(-0.12F, -0.10F, 0.38F, 0.10F);
+        p.tri(0.70F, 0.0F, 0.34F, -0.34F, 0.34F, 0.34F);
         break;
     case TouchIconId::pause_bars:
-        p.rect(-0.38F, -0.52F, -0.12F, 0.52F);
-        p.rect(0.12F, -0.52F, 0.38F, 0.52F);
+        p.cap_line(-0.26F, -0.46F, -0.26F, 0.46F, 1.85F);
+        p.cap_line(0.26F, -0.46F, 0.26F, 0.46F, 1.85F);
         break;
     case TouchIconId::banner_orders:
-        p.line(-0.45F, -0.68F, -0.45F, 0.70F, 1.1F);
-        p.line(-0.45F, -0.60F, 0.55F, -0.32F, 1.05F);
-        p.line(0.55F, -0.32F, -0.45F, 0.05F, 1.05F);
+        // Regimental swallowtail battle standard on a finial-topped staff.
+        p.cap_line(-0.46F, -0.60F, -0.46F, 0.70F, 1.10F);
+        p.dot(-0.46F, -0.68F, 0.10F);
+        p.quad(-0.42F, -0.56F, 0.64F, -0.42F, 0.26F, -0.20F, -0.42F, -0.20F);
+        p.quad(-0.42F, -0.20F, 0.26F, -0.20F, 0.56F, 0.06F, -0.42F, 0.14F);
         break;
     case TouchIconId::orders_more:
-        p.dot(-0.48F, 0.0F, 0.15F);
-        p.dot(0.0F, 0.0F, 0.15F);
-        p.dot(0.48F, 0.0F, 0.15F);
+        p.dot(-0.48F, 0.0F, 0.16F);
+        p.dot(0.0F, 0.0F, 0.16F);
+        p.dot(0.48F, 0.0F, 0.16F);
         break;
     case TouchIconId::arrow_up:
-        p.chevron(0.0F, -0.08F, 0.0F, -1.0F, 0.52F);
+        p.tri(0.0F, -0.66F, -0.52F, 0.04F, 0.52F, 0.04F);
+        p.rect(-0.18F, 0.00F, 0.18F, 0.58F);
         break;
     case TouchIconId::arrow_down:
-        p.chevron(0.0F, 0.08F, 0.0F, 1.0F, 0.52F);
+        p.rect(-0.18F, -0.58F, 0.18F, 0.00F);
+        p.tri(0.0F, 0.66F, -0.52F, -0.04F, 0.52F, -0.04F);
         break;
     case TouchIconId::arrow_left:
-        p.chevron(-0.08F, 0.0F, -1.0F, 0.0F, 0.52F);
+        p.tri(-0.66F, 0.0F, 0.04F, -0.52F, 0.04F, 0.52F);
+        p.rect(0.00F, -0.18F, 0.58F, 0.18F);
         break;
     case TouchIconId::arrow_right:
-        p.chevron(0.08F, 0.0F, 1.0F, 0.0F, 0.52F);
+        p.rect(-0.58F, -0.18F, 0.00F, 0.18F);
+        p.tri(0.66F, 0.0F, -0.04F, -0.52F, -0.04F, 0.52F);
         break;
     case TouchIconId::check_select:
-        p.line(-0.52F, 0.06F, -0.14F, 0.48F, 1.2F);
-        p.line(-0.14F, 0.48F, 0.60F, -0.45F, 1.2F);
+        p.cap_line(-0.54F, 0.06F, -0.14F, 0.48F, 1.35F);
+        p.cap_line(-0.14F, 0.48F, 0.60F, -0.46F, 1.35F);
         break;
     case TouchIconId::compass_look:
-        p.ring(0.0F, 0.0F, 0.62F, 0.95F);
-        p.tri(0.0F, -0.48F, -0.18F, 0.04F, 0.18F, 0.04F);
-        p.line(-0.14F, 0.06F, 0.0F, 0.46F, 0.85F);
-        p.line(0.14F, 0.06F, 0.0F, 0.46F, 0.85F);
+        p.ring(0.0F, 0.0F, 0.64F, 0.95F);
+        p.tri(0.0F, -0.50F, -0.18F, 0.02F, 0.18F, 0.02F);
+        p.cap_line(-0.14F, 0.04F, 0.0F, 0.48F, 0.85F);
+        p.cap_line(0.14F, 0.04F, 0.0F, 0.48F, 0.85F);
+        p.dot(0.0F, 0.0F, 0.09F);
         break;
     case TouchIconId::fast_forward:
-        p.tri(-0.62F, -0.45F, 0.04F, 0.0F, -0.62F, 0.45F);
-        p.tri(0.02F, -0.45F, 0.68F, 0.0F, 0.02F, 0.45F);
+        p.tri(-0.64F, -0.46F, 0.04F, 0.0F, -0.64F, 0.46F);
+        p.tri(0.02F, -0.46F, 0.70F, 0.0F, 0.02F, 0.46F);
         break;
     case TouchIconId::map_home:
-        p.line(-0.60F, 0.02F, 0.0F, -0.58F, 1.1F);
-        p.line(0.0F, -0.58F, 0.60F, 0.02F, 1.1F);
-        p.line(-0.42F, 0.02F, -0.42F, 0.58F, 1.0F);
-        p.line(0.42F, 0.02F, 0.42F, 0.58F, 1.0F);
-        p.line(-0.42F, 0.58F, 0.42F, 0.58F, 1.0F);
+        p.cap_line(-0.62F, 0.02F, 0.0F, -0.58F, 1.15F);
+        p.cap_line(0.0F, -0.58F, 0.62F, 0.02F, 1.15F);
+        p.cap_line(-0.42F, 0.04F, -0.42F, 0.58F, 1.05F);
+        p.cap_line(0.42F, 0.04F, 0.42F, 0.58F, 1.05F);
+        p.cap_line(-0.42F, 0.58F, 0.42F, 0.58F, 1.05F);
+        p.rect(-0.13F, 0.22F, 0.13F, 0.58F);
         break;
     case TouchIconId::map_follow:
-        p.ring(0.0F, 0.0F, 0.45F, 1.0F);
-        p.dot(0.0F, 0.0F, 0.16F);
-        p.chevron(0.0F, -0.68F, 0.0F, -1.0F, 0.22F);
+        p.ring(0.0F, 0.06F, 0.44F, 1.0F);
+        p.dot(0.0F, 0.06F, 0.16F);
+        p.tri(0.0F, -0.74F, -0.24F, -0.44F, 0.24F, -0.44F);
         break;
     case TouchIconId::hourglass:
-        p.line(-0.46F, -0.60F, 0.46F, -0.60F, 1.1F);
-        p.line(-0.46F, 0.60F, 0.46F, 0.60F, 1.1F);
-        p.line(-0.38F, -0.60F, 0.38F, 0.60F, 0.95F);
-        p.line(0.38F, -0.60F, -0.38F, 0.60F, 0.95F);
+        p.cap_line(-0.48F, -0.60F, 0.48F, -0.60F, 1.15F);
+        p.cap_line(-0.48F, 0.60F, 0.48F, 0.60F, 1.15F);
+        p.cap_line(-0.38F, -0.58F, 0.38F, 0.58F, 1.00F);
+        p.cap_line(0.38F, -0.58F, -0.38F, 0.58F, 1.00F);
+        p.tri(-0.22F, 0.54F, 0.22F, 0.54F, 0.0F, 0.24F);
         break;
     case TouchIconId::stack_all:
-        p.line(-0.55F, -0.38F, 0.55F, -0.38F, 1.05F);
-        p.line(-0.55F, 0.0F, 0.55F, 0.0F, 1.05F);
-        p.line(-0.55F, 0.38F, 0.55F, 0.38F, 1.05F);
-        p.chevron(0.45F, 0.0F, 1.0F, 0.0F, 0.28F);
+        p.cap_line(-0.56F, -0.38F, 0.24F, -0.38F, 1.05F);
+        p.cap_line(-0.56F, 0.0F, 0.36F, 0.0F, 1.05F);
+        p.cap_line(-0.56F, 0.38F, 0.24F, 0.38F, 1.05F);
+        p.tri(0.68F, 0.0F, 0.32F, -0.30F, 0.32F, 0.30F);
         break;
     case TouchIconId::give_all:
-        p.line(-0.55F, -0.38F, 0.55F, -0.38F, 1.05F);
-        p.line(-0.55F, 0.0F, 0.55F, 0.0F, 1.05F);
-        p.line(-0.55F, 0.38F, 0.55F, 0.38F, 1.05F);
-        p.chevron(-0.45F, 0.0F, -1.0F, 0.0F, 0.28F);
+        p.cap_line(-0.24F, -0.38F, 0.56F, -0.38F, 1.05F);
+        p.cap_line(-0.36F, 0.0F, 0.56F, 0.0F, 1.05F);
+        p.cap_line(-0.24F, 0.38F, 0.56F, 0.38F, 1.05F);
+        p.tri(-0.68F, 0.0F, -0.32F, -0.30F, -0.32F, 0.30F);
         break;
     case TouchIconId::ten_badge:
-        // Crisp minimalist "10" glyph.
-        p.line(-0.42F, -0.45F, -0.42F, 0.48F, 1.15F);
-        p.line(-0.56F, -0.28F, -0.42F, -0.45F, 0.95F);
-        p.ring(0.24F, 0.0F, 0.38F, 1.05F);
+        p.cap_line(-0.42F, -0.44F, -0.42F, 0.48F, 1.20F);
+        p.cap_line(-0.58F, -0.26F, -0.42F, -0.44F, 1.00F);
+        p.ring(0.24F, 0.02F, 0.38F, 1.10F);
         break;
     case TouchIconId::cancel_x:
-        p.line(-0.48F, -0.48F, 0.48F, 0.48F, 1.2F);
-        p.line(0.48F, -0.48F, -0.48F, 0.48F, 1.2F);
+        p.cap_line(-0.46F, -0.46F, 0.46F, 0.46F, 1.35F);
+        p.cap_line(0.46F, -0.46F, -0.46F, 0.46F, 1.35F);
         break;
     case TouchIconId::keyboard:
-        p.line(-0.68F, -0.38F, 0.68F, -0.38F, 0.95F);
-        p.line(-0.68F, 0.40F, 0.68F, 0.40F, 0.95F);
-        p.line(-0.68F, -0.38F, -0.68F, 0.40F, 0.95F);
-        p.line(0.68F, -0.38F, 0.68F, 0.40F, 0.95F);
-        p.dot(-0.38F, -0.10F, 0.08F);
-        p.dot(0.0F, -0.10F, 0.08F);
-        p.dot(0.38F, -0.10F, 0.08F);
-        p.line(-0.34F, 0.18F, 0.34F, 0.18F, 0.9F);
+        p.cap_line(-0.68F, -0.38F, 0.68F, -0.38F, 1.00F);
+        p.cap_line(-0.68F, 0.40F, 0.68F, 0.40F, 1.00F);
+        p.cap_line(-0.68F, -0.38F, -0.68F, 0.40F, 1.00F);
+        p.cap_line(0.68F, -0.38F, 0.68F, 0.40F, 1.00F);
+        p.dot(-0.40F, -0.10F, 0.09F);
+        p.dot(-0.13F, -0.10F, 0.09F);
+        p.dot(0.13F, -0.10F, 0.09F);
+        p.dot(0.40F, -0.10F, 0.09F);
+        p.cap_line(-0.34F, 0.18F, 0.34F, 0.18F, 1.00F);
         break;
     case TouchIconId::chat_bubble:
-        p.line(-0.60F, -0.45F, 0.60F, -0.45F, 0.95F);
-        p.line(0.60F, -0.45F, 0.60F, 0.28F, 0.95F);
-        p.line(0.60F, 0.28F, -0.10F, 0.28F, 0.95F);
-        p.line(-0.10F, 0.28F, -0.48F, 0.60F, 0.95F);
-        p.line(-0.48F, 0.60F, -0.40F, 0.28F, 0.95F);
-        p.line(-0.40F, 0.28F, -0.60F, 0.28F, 0.95F);
-        p.line(-0.60F, 0.28F, -0.60F, -0.45F, 0.95F);
+        // Rounded speech bubble + solid tail + three dialogue dots.
+        p.cap_line(-0.58F, -0.46F, 0.58F, -0.46F, 1.00F);
+        p.cap_line(0.58F, -0.46F, 0.58F, 0.26F, 1.00F);
+        p.cap_line(-0.58F, -0.46F, -0.58F, 0.26F, 1.00F);
+        p.cap_line(-0.58F, 0.26F, -0.36F, 0.26F, 1.00F);
+        p.cap_line(-0.08F, 0.26F, 0.58F, 0.26F, 1.00F);
+        p.tri(-0.38F, 0.24F, -0.06F, 0.24F, -0.46F, 0.62F);
+        p.dot(-0.28F, -0.10F, 0.09F);
+        p.dot(0.0F, -0.10F, 0.09F);
+        p.dot(0.28F, -0.10F, 0.09F);
         break;
-    // ---- Mod-specific simplistic icons ----
+    // ---- Mod-specific & Napoleonic Wars icons ----
     case TouchIconId::spell_spark:
-        // 4-point arcane star + inner diamond.
-        p.tri(0.0F, -0.78F, -0.16F, 0.0F, 0.16F, 0.0F);
-        p.tri(0.0F, 0.78F, -0.16F, 0.0F, 0.16F, 0.0F);
-        p.tri(-0.78F, 0.0F, 0.0F, -0.16F, 0.0F, 0.16F);
-        p.tri(0.78F, 0.0F, 0.0F, -0.16F, 0.0F, 0.16F);
+        p.tri(0.0F, -0.78F, -0.18F, 0.0F, 0.18F, 0.0F);
+        p.tri(0.0F, 0.78F, -0.18F, 0.0F, 0.18F, 0.0F);
+        p.tri(-0.78F, 0.0F, 0.0F, -0.18F, 0.0F, 0.18F);
+        p.tri(0.78F, 0.0F, 0.0F, -0.18F, 0.0F, 0.18F);
         break;
     case TouchIconId::sun_blessing:
-        // Radiant sun / faith glyph.
-        p.ring(0.0F, 0.0F, 0.32F, 1.0F);
+        p.ring(0.0F, 0.0F, 0.32F, 1.05F);
         for (int i = 0; i < 8; ++i) {
             const float a = static_cast<float>(i) * (touch_icon_detail::kIconPi * 0.25F);
-            p.line(std::cos(a) * 0.48F, std::sin(a) * 0.48F, std::cos(a) * 0.76F, std::sin(a) * 0.76F, 0.9F);
+            p.cap_line(std::cos(a) * 0.48F, std::sin(a) * 0.48F, std::cos(a) * 0.76F, std::sin(a) * 0.76F, 0.90F);
         }
         break;
     case TouchIconId::horse_whistle:
-        // Minimalist horse-head silhouette + two sound waves.
-        p.line(-0.45F, 0.55F, -0.25F, -0.35F, 1.25F);
-        p.line(-0.25F, -0.35F, 0.15F, -0.10F, 1.2F);
-        p.line(-0.25F, -0.35F, -0.35F, -0.62F, 1.0F);
-        p.line(0.32F, -0.38F, 0.56F, -0.52F, 0.85F);
-        p.line(0.38F, -0.08F, 0.68F, -0.10F, 0.85F);
-        p.line(0.34F, 0.20F, 0.58F, 0.30F, 0.85F);
+        p.horse_head(-0.22F, 0.06F, 0.90F);
+        p.arc(0.22F, -0.10F, 0.28F, -45.0F, 35.0F, 0.85F);
+        p.arc(0.22F, -0.10F, 0.48F, -42.0F, 32.0F, 0.85F);
         break;
     case TouchIconId::spear_brace:
-        // Angled braced polearm anchored on the ground.
-        p.line(-0.55F, 0.58F, 0.58F, -0.55F, 1.15F);
-        p.tri(0.38F, -0.62F, 0.72F, -0.72F, 0.62F, -0.38F);
-        p.line(-0.70F, 0.62F, 0.18F, 0.62F, 1.0F);
+        p.cap_line(-0.56F, 0.58F, 0.52F, -0.50F, 1.15F);
+        p.tri(0.32F, -0.60F, 0.74F, -0.74F, 0.60F, -0.32F);
+        p.cap_line(-0.70F, 0.62F, 0.22F, 0.62F, 1.05F);
         break;
     case TouchIconId::shield_bash:
-        p.shield_outline(0.72F);
-        p.line(0.46F, -0.30F, 0.76F, -0.45F, 0.95F);
-        p.line(0.50F, 0.0F, 0.82F, 0.0F, 0.95F);
-        p.line(0.46F, 0.30F, 0.76F, 0.45F, 0.95F);
+        p.shield_outline(0.74F, -0.16F, 0.0F);
+        p.arc(0.18F, 0.0F, 0.46F, -48.0F, 48.0F, 0.95F);
+        p.cap_line(0.46F, -0.26F, 0.76F, -0.38F, 0.90F);
+        p.cap_line(0.50F, 0.0F, 0.82F, 0.0F, 0.90F);
+        p.cap_line(0.46F, 0.26F, 0.76F, 0.38F, 0.90F);
         break;
     case TouchIconId::war_horn:
-        // Curved war horn + shout rays.
-        p.line(-0.62F, 0.32F, 0.15F, -0.15F, 1.0F);
-        p.tri(0.05F, -0.18F, 0.58F, -0.58F, 0.58F, 0.22F);
-        p.line(-0.62F, 0.32F, -0.40F, 0.54F, 1.0F);
+        // Curved Napoleonic cavalry bugle / war horn with coiled loop, flared bell & sound arcs.
+        p.arc(-0.18F, 0.22F, 0.24F, -25.0F, 225.0F, 0.95F);
+        p.cap_line(-0.62F, 0.36F, 0.14F, -0.16F, 1.10F);
+        p.cap_line(-0.70F, 0.26F, -0.54F, 0.46F, 0.95F);
+        p.quad(0.06F, -0.18F, 0.44F, -0.60F, 0.60F, -0.02F, 0.14F, -0.06F);
+        p.arc(0.42F, -0.28F, 0.30F, -50.0F, 24.0F, 0.85F);
+        p.arc(0.42F, -0.28F, 0.46F, -44.0F, 18.0F, 0.85F);
         break;
     case TouchIconId::formation_wall:
-        // Three interlocking shields side-by-side.
-        p.rect(-0.68F, -0.38F, -0.28F, 0.42F);
-        p.rect(-0.18F, -0.48F, 0.18F, 0.48F);
-        p.rect(0.28F, -0.38F, 0.68F, 0.42F);
+        // Three interlocking heater shields (shieldwall / regimental ranks).
+        p.poly5(-0.74F, -0.36F, -0.32F, -0.36F, -0.32F, 0.18F, -0.53F, 0.48F, -0.74F, 0.18F);
+        p.poly5(-0.22F, -0.50F, 0.22F, -0.50F, 0.22F, 0.18F, 0.0F, 0.56F, -0.22F, 0.18F);
+        p.poly5(0.32F, -0.36F, 0.74F, -0.36F, 0.74F, 0.18F, 0.53F, 0.48F, 0.32F, 0.18F);
         break;
     case TouchIconId::sprint_dash:
-        // Forward double-chevron + speed streaks.
-        p.chevron(-0.15F, 0.0F, 1.0F, 0.0F, 0.42F);
-        p.chevron(0.32F, 0.0F, 1.0F, 0.0F, 0.42F);
-        p.line(-0.72F, -0.28F, -0.38F, -0.28F, 0.9F);
-        p.line(-0.72F, 0.28F, -0.38F, 0.28F, 0.9F);
+        p.tri(-0.14F, -0.44F, 0.28F, 0.0F, -0.14F, 0.44F);
+        p.tri(0.30F, -0.44F, 0.72F, 0.0F, 0.30F, 0.44F);
+        p.cap_line(-0.72F, -0.24F, -0.34F, -0.24F, 0.95F);
+        p.cap_line(-0.64F, 0.0F, -0.26F, 0.0F, 0.95F);
+        p.cap_line(-0.72F, 0.24F, -0.34F, 0.24F, 0.95F);
         break;
     case TouchIconId::volley_arrows:
-        // Three parallel diagonal arrows.
-        for (float off : {-0.34F, 0.0F, 0.34F}) {
-            p.line(-0.48F + off * 0.5F, 0.48F + off * 0.5F, 0.48F + off * 0.5F, -0.48F + off * 0.5F, 0.85F);
-            p.chevron(0.36F + off * 0.5F, -0.36F + off * 0.5F, 0.707F, -0.707F, 0.18F);
+        // Three synchronized volley trajectories with solid triangular heads.
+        for (float off : {-0.38F, 0.0F, 0.38F}) {
+            const float dx = off * 0.56F;
+            const float dy = off * 0.56F;
+            p.cap_line(-0.46F + dx, 0.46F + dy, 0.30F + dx, -0.30F + dy, 0.92F);
+            p.tri(0.46F + dx, -0.46F + dy, 0.14F + dx, -0.36F + dy, 0.36F + dx, -0.14F + dy);
         }
         break;
     case TouchIconId::helm_anchor:
-        // Ship helm / anchor cross.
-        p.ring(0.0F, -0.46F, 0.16F, 0.9F);
-        p.line(0.0F, -0.28F, 0.0F, 0.62F, 1.1F);
-        p.line(-0.40F, -0.08F, 0.40F, -0.08F, 1.0F);
-        p.line(-0.52F, 0.28F, 0.0F, 0.65F, 1.05F);
-        p.line(0.52F, 0.28F, 0.0F, 0.65F, 1.05F);
+        p.ring(0.0F, -0.46F, 0.16F, 0.95F);
+        p.cap_line(0.0F, -0.28F, 0.0F, 0.62F, 1.15F);
+        p.cap_line(-0.40F, -0.08F, 0.40F, -0.08F, 1.05F);
+        p.arc(0.0F, 0.16F, 0.50F, 18.0F, 162.0F, 1.05F);
         break;
     case TouchIconId::tactical_map:
-        // Folded 3-panel map.
-        p.line(-0.62F, -0.46F, -0.20F, -0.58F, 0.95F);
-        p.line(-0.20F, -0.58F, 0.22F, -0.42F, 0.95F);
-        p.line(0.22F, -0.42F, 0.62F, -0.56F, 0.95F);
-        p.line(-0.62F, 0.54F, -0.20F, 0.42F, 0.95F);
-        p.line(-0.20F, 0.42F, 0.22F, 0.58F, 0.95F);
-        p.line(0.22F, 0.58F, 0.62F, 0.44F, 0.95F);
-        p.line(-0.62F, -0.46F, -0.62F, 0.54F, 0.95F);
-        p.line(-0.20F, -0.58F, -0.20F, 0.42F, 0.8F);
-        p.line(0.22F, -0.42F, 0.22F, 0.58F, 0.8F);
-        p.line(0.62F, -0.56F, 0.62F, 0.44F, 0.95F);
+        // Crisp 3-panel folded battle map with joined folds + center pin dot.
+        p.cap_line(-0.62F, -0.46F, -0.20F, -0.58F, 1.00F);
+        p.cap_line(-0.20F, -0.58F, 0.22F, -0.42F, 1.00F);
+        p.cap_line(0.22F, -0.42F, 0.62F, -0.56F, 1.00F);
+        p.cap_line(-0.62F, 0.54F, -0.20F, 0.42F, 1.00F);
+        p.cap_line(-0.20F, 0.42F, 0.22F, 0.58F, 1.00F);
+        p.cap_line(0.22F, 0.58F, 0.62F, 0.44F, 1.00F);
+        p.cap_line(-0.62F, -0.46F, -0.62F, 0.54F, 1.00F);
+        p.cap_line(-0.20F, -0.58F, -0.20F, 0.42F, 0.85F);
+        p.cap_line(0.22F, -0.42F, 0.22F, 0.58F, 0.85F);
+        p.cap_line(0.62F, -0.56F, 0.62F, 0.44F, 1.00F);
+        p.dot(0.01F, 0.04F, 0.11F);
         break;
     case TouchIconId::heal_cross:
         p.rect(-0.18F, -0.60F, 0.18F, 0.60F);
@@ -861,13 +933,14 @@ inline void emit_touch_icon(GeometryFrame& frame,
         }
         break;
     case TouchIconId::crown:
-        p.line(-0.60F, 0.44F, 0.60F, 0.44F, 1.1F);
-        p.line(-0.60F, 0.44F, -0.60F, -0.34F, 1.0F);
-        p.line(0.60F, 0.44F, 0.60F, -0.34F, 1.0F);
-        p.line(-0.60F, -0.34F, -0.22F, 0.04F, 1.0F);
-        p.line(-0.22F, 0.04F, 0.0F, -0.50F, 1.0F);
-        p.line(0.0F, -0.50F, 0.22F, 0.04F, 1.0F);
-        p.line(0.22F, 0.04F, 0.60F, -0.34F, 1.0F);
+        // Regal filled-base 3-spire crown with jeweled tips (Salute / Officer).
+        p.rect(-0.56F, 0.26F, 0.56F, 0.52F);
+        p.tri(-0.56F, 0.28F, -0.62F, -0.34F, -0.14F, 0.28F);
+        p.tri(-0.26F, 0.28F, 0.0F, -0.52F, 0.26F, 0.28F);
+        p.tri(0.14F, 0.28F, 0.62F, -0.34F, 0.56F, 0.28F);
+        p.dot(-0.62F, -0.40F, 0.08F);
+        p.dot(0.0F, -0.58F, 0.09F);
+        p.dot(0.62F, -0.40F, 0.08F);
         break;
     case TouchIconId::tower:
         p.line(-0.38F, -0.56F, -0.38F, 0.62F, 1.05F);
@@ -887,12 +960,17 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.18F, -0.26F, 0.28F, -0.54F, 0.95F);
         break;
     case TouchIconId::scroll:
-        p.line(-0.44F, -0.56F, 0.44F, -0.56F, 1.05F);
-        p.line(-0.44F, 0.56F, 0.44F, 0.56F, 1.05F);
-        p.line(-0.44F, -0.56F, -0.44F, 0.56F, 0.95F);
-        p.line(0.44F, -0.56F, 0.44F, 0.56F, 0.95F);
-        p.line(-0.24F, -0.20F, 0.24F, -0.20F, 0.85F);
-        p.line(-0.24F, 0.14F, 0.24F, 0.14F, 0.85F);
+        // Rolled parchment menu/scroll with bulleted option bars (Action B / Custom Menu).
+        p.cap_line(-0.52F, -0.56F, 0.52F, -0.56F, 1.35F);
+        p.cap_line(-0.52F, 0.56F, 0.52F, 0.56F, 1.35F);
+        p.cap_line(-0.44F, -0.54F, -0.44F, 0.54F, 0.95F);
+        p.cap_line(0.44F, -0.54F, 0.44F, 0.54F, 0.95F);
+        p.dot(-0.24F, -0.24F, 0.07F);
+        p.cap_line(-0.08F, -0.24F, 0.26F, -0.24F, 0.85F);
+        p.dot(-0.24F, 0.00F, 0.07F);
+        p.cap_line(-0.08F, 0.00F, 0.26F, 0.00F, 0.85F);
+        p.dot(-0.24F, 0.24F, 0.07F);
+        p.cap_line(-0.08F, 0.24F, 0.26F, 0.24F, 0.85F);
         break;
     case TouchIconId::tent:
         p.line(-0.64F, 0.54F, 0.0F, -0.56F, 1.1F);
@@ -924,18 +1002,19 @@ inline void emit_touch_icon(GeometryFrame& frame,
         p.line(0.22F, 0.04F, -0.18F, 0.68F, 1.15F);
         break;
     case TouchIconId::bag:
-        p.line(-0.46F, -0.24F, 0.46F, -0.24F, 1.0F);
-        p.line(-0.52F, 0.56F, 0.52F, 0.56F, 1.0F);
-        p.line(-0.46F, -0.24F, -0.52F, 0.56F, 1.0F);
-        p.line(0.46F, -0.24F, 0.52F, 0.56F, 1.0F);
-        p.line(-0.24F, -0.24F, -0.24F, -0.52F, 0.95F);
-        p.line(0.24F, -0.24F, 0.24F, -0.52F, 0.95F);
-        p.line(-0.24F, -0.52F, 0.24F, -0.52F, 0.95F);
+        p.cap_line(-0.46F, -0.22F, 0.46F, -0.22F, 1.05F);
+        p.cap_line(-0.52F, 0.56F, 0.52F, 0.56F, 1.05F);
+        p.cap_line(-0.46F, -0.22F, -0.52F, 0.56F, 1.05F);
+        p.cap_line(0.46F, -0.22F, 0.52F, 0.56F, 1.05F);
+        p.arc(0.0F, -0.22F, 0.26F, -180.0F, 0.0F, 1.00F);
+        p.rect(-0.12F, -0.02F, 0.12F, 0.18F);
         break;
     case TouchIconId::target_flag:
-        p.line(-0.34F, -0.64F, -0.34F, 0.64F, 1.1F);
-        p.tri(-0.34F, -0.60F, 0.56F, -0.28F, -0.34F, 0.04F);
-        p.line(-0.56F, 0.64F, 0.08F, 0.64F, 0.95F);
+        // Mounted waving flag / surrender pennant on a finial staff with base.
+        p.cap_line(-0.36F, -0.58F, -0.36F, 0.64F, 1.10F);
+        p.dot(-0.36F, -0.66F, 0.09F);
+        p.quad(-0.32F, -0.58F, 0.58F, -0.44F, 0.46F, 0.04F, -0.32F, 0.00F);
+        p.cap_line(-0.58F, 0.64F, 0.04F, 0.64F, 1.05F);
         break;
     // ---- Cheat menu icons ----
     case TouchIconId::cheat_menu:

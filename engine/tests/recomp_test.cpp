@@ -11349,6 +11349,157 @@ int run_recomp_suite(const char* fixture_path) {
                        img_info[4] == wse::recomp::shim::kD3dFmtA8R8G8B8 && img_info[6] == 2U,
                    "NW TGA texture: D3DXCreateTextureFromFileInMemoryEx populates 64x32 A8R8G8B8 D3DXIFF_TGA");
         }
+
+        // 5. v0.1.17: dynamic mbAgent stride + rglWidget text offset + universal tap-to-key menu engine
+        {
+            using namespace wse::recomp::shim;
+            namespace dik = wse::recomp::shim::dik;
+
+            // `mbMission::getAgent` `imul rax, rax, imm32` (`48 69 c0 <imm32>`):
+            // WSE2 1.1.5.6 -> 0x9620, WSE2 1.1.5.8 -> 0x9640.
+            const std::uint8_t get_agent_1156[] = {0x48, 0x63, 0xC2, 0x48, 0x69, 0xC0, 0x20, 0x96, 0x00, 0x00, 0xC3};
+            const std::uint8_t get_agent_1158[] = {0x48, 0x63, 0xC2, 0x48, 0x69, 0xC0, 0x40, 0x96, 0x00, 0x00, 0xC3};
+            const std::uint8_t get_agent_bad[] = {0x90, 0x90, 0xC3};
+            expect(agent_stride_from_code(get_agent_1156, sizeof(get_agent_1156), 0x9620U) == 0x9620U &&
+                       agent_stride_from_code(get_agent_1158, sizeof(get_agent_1158), 0x9620U) == 0x9640U &&
+                       agent_stride_from_code(get_agent_bad, sizeof(get_agent_bad), 0x9620U) == 0x9620U,
+                   "Agent stride: extracts 0x9620 (1.1.5.6) and 0x9640 (1.1.5.8) from mbMission::getAgent");
+
+            // `rglWidget::setText` `add rcx, 0x1e0` (`48 81 c1 e0 01 00 00`).
+            const std::uint8_t set_text_code[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x81, 0xC1, 0xE0, 0x01, 0x00, 0x00};
+            expect(widget_text_offset_from_code(set_text_code, sizeof(set_text_code), 0x1e8U) == 0x1e0U &&
+                       widget_text_offset_from_code(get_agent_bad, sizeof(get_agent_bad), 0x1e0U) == 0x1e0U,
+                   "Widget text offset: extracts 0x1e0 from rglWidget::setText");
+
+            // Multi-line custom server `B` menu (single text overlay using '^' and '\n').
+            std::vector<ScreenMenuItem> b_items;
+            extract_menu_hotkeys_from_widget(
+                "Server Menu^1. Heal Self\n2. Fix Bayonets^[3] Drop Ammo^0 - Close",
+                0.04F, 0.25F, 0.0F, 0.0F, 0.90F, 0.20F, 0.020F, 0.020F, 0U, 0.75F,
+                false, true, false, 0U, {}, b_items);
+            resolve_screen_menu_overlaps(b_items);
+            const bool b_ok = (b_items.size() == 4U &&
+                               b_items[0].dik_code == dik::k1 && b_items[1].dik_code == dik::k2 &&
+                               b_items[2].dik_code == dik::k3 && b_items[3].dik_code == dik::k0 &&
+                               b_items[0].ny1 <= b_items[1].ny0 + 0.001F &&
+                               b_items[1].ny1 <= b_items[2].ny0 + 0.001F &&
+                               b_items[2].ny1 <= b_items[3].ny0 + 0.001F &&
+                               b_items[0].nx1 < 0.60F);  // tightened from 0.90 width
+            expect(b_ok, "Screen menu tap: multi-line custom B-menu parses 1/2/3/0 rows with tight non-overlapping hitboxes");
+
+            // Inline NW poll prompt ("1 = Accept, 2 = Decline") -> 2 side-by-side tap targets.
+            std::vector<ScreenMenuItem> poll_items;
+            extract_menu_hotkeys_from_widget(
+                "Poll to kick Player: 1 = Accept, 2 = Decline",
+                0.05F, 0.64F, 0.0F, 0.0F, 0.90F, 0.04F, 0.020F, 0.020F, 0x10U, 0.75F,
+                false, true, false, 0U, {}, poll_items);
+            expect(poll_items.size() == 2U && poll_items[0].dik_code == dik::k1 &&
+                       poll_items[1].dik_code == dik::k2 && poll_items[0].nx0 < poll_items[1].nx0,
+                   "Screen menu tap: inline poll splits 1=Accept and 2=Decline into side-by-side tap targets");
+
+            // Native orders + Russian key prompt + anti-false-positive filters.
+            std::vector<ScreenMenuItem> mixed_items;
+            extract_menu_hotkeys_from_widget(
+                "F1 - Movement Orders", 0.02F, 0.55F, 0.0F, 0.0F, 0.30F, 0.03F, 0.020F, 0.020F, 0U, 0.75F,
+                true, true, false, dik::kF1, "F1", mixed_items);
+            extract_menu_hotkeys_from_widget(
+                "Hold This Position", 0.02F, 0.50F, 0.0F, 0.0F, 0.30F, 0.03F, 0.020F, 0.020F, 0U, 0.75F,
+                true, true, false, dik::kF2, "F2", mixed_items);
+            extract_menu_hotkeys_from_widget(
+                "Нажмите 3 - Сдаться", 0.02F, 0.45F, 0.0F, 0.0F, 0.40F, 0.03F, 0.020F, 0.020F, 0U, 0.75F,
+                false, true, false, 0U, {}, mixed_items);
+            std::vector<ScreenMenuItem> noise_items;
+            for (const char* noise : {"12:34", "3 - 2", "100%", "1812 Battle of Borodino", "50 / 100 HP"}) {
+                extract_menu_hotkeys_from_widget(
+                    noise, 0.02F, 0.60F, 0.0F, 0.0F, 0.35F, 0.03F, 0.020F, 0.020F, 0U, 0.75F,
+                    false, true, false, 0U, {}, noise_items);
+            }
+            expect(mixed_items.size() == 3U && mixed_items[0].dik_code == dik::kF1 &&
+                       mixed_items[1].dik_code == dik::kF2 && mixed_items[2].dik_code == dik::k3 &&
+                       noise_items.empty(),
+                   "Screen menu tap: supports native orders, fallback F-keys, Russian prompts, and rejects HUD timers/scores");
+
+            // End-to-end RecompInputHub direct tap on ScreenMenuItem vs drag-to-look handoff + Orders 1-0 keypad.
+            RecompInputHub mhub;
+            mhub.set_screen_size(1600, 720);
+            mhub.on_show_cursor(false);
+            mhub.set_inferred_scene(TouchScene::battle);
+            BattleContextFlags mctx{};
+            mctx.known_mask = BattleContextFlags::kOnFoot | BattleContextFlags::kCrouchAllowed |
+                              BattleContextFlags::kCrouching;
+            mctx.value_mask = BattleContextFlags::kOnFoot | BattleContextFlags::kCrouchAllowed |
+                              BattleContextFlags::kCrouching;
+            mhub.set_battle_context(mctx);
+
+            ScreenMenuItem item{};
+            item.nx0 = 0.05F;
+            item.ny0 = 0.25F;
+            item.nx1 = 0.35F;
+            item.ny1 = 0.32F;
+            item.dik_code = dik::k2;
+            item.from_read_only_pres = true;
+            item.key_badge = "2";
+            mhub.set_screen_menu_items({item});
+
+            // 1) Clean stationary tap fires DIK_2 without rotating camera.
+            std::uint8_t mstate[20]{};
+            auto read_mouse_dx = [&]() -> std::int32_t {
+                mhub.fill_dinput_mouse_state(mstate, sizeof(mstate));
+                std::int32_t lx = 0;
+                std::memcpy(&lx, mstate, sizeof(lx));
+                return lx;
+            };
+            (void)read_mouse_dx();
+            mhub.on_touch_event(61, 0, 0.20F * 1600.0F, 0.285F * 720.0F);
+            mhub.on_touch_event(61, 2, 0.20F * 1600.0F + 4.0F, 0.285F * 720.0F + 3.0F);
+            mhub.on_touch_event(61, 1, 0.20F * 1600.0F + 4.0F, 0.285F * 720.0F + 3.0F);
+            mhub.tick_frame();
+            std::uint8_t ks[256]{};
+            mhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const std::int32_t tap_mdx = read_mouse_dx();
+            const bool tap_fired = (ks[dik::k2] == 0x80U && tap_mdx == 0);
+            for (int f = 0; f < 5; ++f) mhub.tick_frame();
+
+            // 2) Dragging beyond slop starting on the item hands off to camera look and does NOT fire DIK_2.
+            mhub.on_touch_event(62, 0, 0.20F * 1600.0F, 0.285F * 720.0F);
+            mhub.on_touch_event(62, 2, 0.20F * 1600.0F + 90.0F, 0.285F * 720.0F);
+            mhub.on_touch_event(62, 1, 0.20F * 1600.0F + 90.0F, 0.285F * 720.0F);
+            mhub.tick_frame();
+            mhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const std::int32_t drag_mdx = read_mouse_dx();
+            const bool drag_looked = (ks[dik::k2] == 0x00U && drag_mdx > 0);
+
+            // 3) Overlay geometry builds cleanly with active screen menu items + kCrouching highlight.
+            wse::platform::GeometryFrame mf;
+            const bool geo_ok = mhub.build_overlay_geometry(mf, 1600U, 720U) && !mf.vertices.empty();
+
+            // 4) Orders sub-pad exposes compact 1-9, 0 fallback keypad.
+            const auto bvis = mhub.visible_buttons_snapshot();
+            const TouchButtonSpec* ord_b = nullptr;
+            for (const auto& b : bvis) {
+                if (b.id == "orders") ord_b = &b;
+            }
+            bool num1_ok = false;
+            if (ord_b != nullptr) {
+                mhub.on_touch_event(63, 0, ord_b->nx * 1600.0F, ord_b->ny * 720.0F);
+                mhub.on_touch_event(63, 1, ord_b->nx * 1600.0F, ord_b->ny * 720.0F);
+                const auto ovis = mhub.visible_buttons_snapshot();
+                const TouchButtonSpec* num1 = nullptr;
+                const TouchButtonSpec* num0 = nullptr;
+                for (const auto& b : ovis) {
+                    if (b.id == "orders_num_1") num1 = &b;
+                    if (b.id == "orders_num_0") num0 = &b;
+                }
+                if (num1 != nullptr && num0 != nullptr) {
+                    mhub.on_touch_event(64, 0, num1->nx * 1600.0F, num1->ny * 720.0F);
+                    mhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    num1_ok = (ks[dik::k1] == 0x80U);
+                    mhub.on_touch_event(64, 1, num1->nx * 1600.0F, num1->ny * 720.0F);
+                }
+            }
+            expect(tap_fired && drag_looked && geo_ok && num1_ok,
+                   "Screen menu tap hub: clean tap triggers key without look drift, drag looks cleanly, and Orders exposes 1-0 keypad");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
