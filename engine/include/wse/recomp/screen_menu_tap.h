@@ -844,9 +844,9 @@ inline void resolve_screen_menu_overlaps(std::vector<ScreenMenuItem>& items) noe
            dik == menu_dik::kF11 || dik == menu_dik::kF12;
 }
 
-// True when a scanned menu item batch belongs to a battle-order menu (Warband's native F1..F8
-// order list or Napoleonic Wars' `prsnt_new_order_stuff` F4..F12 order list), which should stay
-// on the game's original order system rather than popping up the custom B-menu / poll overlay.
+// True when the active on-screen menu items belong to a battle-order menu (Warband's native
+// F1..F8 order list or Napoleonic Wars' `prsnt_new_order_stuff` F4..F12 order list), used so
+// closing the Orders HUD cleanly dismisses an open native order menu via `Esc` without opening pause.
 [[nodiscard]] inline bool is_battle_order_menu_items(const std::vector<ScreenMenuItem>& items) noexcept {
     if (items.empty()) return false;
     for (const auto& it : items) {

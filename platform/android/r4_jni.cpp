@@ -684,14 +684,25 @@ void poll_guest_screen_menus(const std::uint8_t* gs_bytes,
     std::vector<wse::recomp::shim::ScreenMenuItem> items;
     if (top == 10) {
         // `g_gameScreen.m_windows[10]` (+0x50) -> `mbTacticalWindow*`
-        // Native battle orders (`m_ordersContainerWidget` / `m_orderLabelWidgets`) and pure
-        // F-key battle-order presentations (such as NW's `prsnt_new_order_stuff`) stay on the
-        // game's original order system; only B-menus and multiplayer polls feed `ScreenMenuOverlay`.
         std::uint64_t tac_ptr = 0U;
         std::memcpy(&tac_ptr, gs_bytes + 0x50U, sizeof(tac_ptr));
         if (looks_like_guest_ptr(tac_ptr)) {
-            // Active in-battle presentations (`m_presentationContainers` +0x70):
-            // multiplayer polls, custom server `B` menus, etc.
+            // 1. Native Battle Order Menu (`m_ordersContainerWidget` +0x1b8, `m_orderLabelWidgets[8]` +0x1c0).
+            std::uint64_t order_block[9]{};
+            if (read_guest(tac_ptr + 0x1b8U, order_block, sizeof(order_block)) &&
+                looks_like_guest_ptr(order_block[0])) {
+                std::uint32_t ocf = 1U;
+                if (read_guest(order_block[0] + 0x174U, &ocf, sizeof(ocf)) && (ocf & 1U) == 0U) {
+                    static constexpr const char* kFnBadges[8] = {"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"};
+                    for (int i = 0; i < 8; ++i) {
+                        scan_guest_widget_for_menu_items(
+                            order_block[1 + i], height_ratio, text_off, base_vt, scroll_vt,
+                            true, true, wse::recomp::shim::menu_dik::fn_to_dik(i + 1), kFnBadges[i], items, 0);
+                    }
+                }
+            }
+            // 2. Active in-battle presentations (`m_presentationContainers` +0x70):
+            //    NW custom order menu (`prsnt_new_order_stuff`), multiplayer polls, custom server `B` menus, etc.
             std::uint64_t pvec[2]{0U, 0U};
             if (read_guest(tac_ptr + 0x70U, pvec, sizeof(pvec)) && looks_like_guest_ptr(pvec[0])) {
                 const std::uint64_t b = pvec[0] & 0x00FFFFFFFFFFFFFFULL;
@@ -700,17 +711,8 @@ void poll_guest_screen_menus(const std::uint8_t* gs_bytes,
                     const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>((e - b) / 8U), 16U);
                     std::uint64_t pcs[16]{};
                     if (read_guest(pvec[0], pcs, count * 8U)) {
-                        std::vector<wse::recomp::shim::ScreenMenuItem> pres_items;
                         for (std::size_t i = 0U; i < count && items.size() < 64U; ++i) {
-                            pres_items.clear();
-                            scan_guest_presentation_container(pcs[i], height_ratio, text_off, base_vt, scroll_vt,
-                                                              pres_items);
-                            if (!wse::recomp::shim::is_battle_order_menu_items(pres_items)) {
-                                for (auto& pi : pres_items) {
-                                    if (items.size() >= 64U) break;
-                                    items.push_back(std::move(pi));
-                                }
-                            }
+                            scan_guest_presentation_container(pcs[i], height_ratio, text_off, base_vt, scroll_vt, items);
                         }
                     }
                 }

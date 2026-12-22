@@ -8095,7 +8095,9 @@ void test_r6_input_shims_and_adaptive_touch() {
             expect(has_mod_menu(), "R6 Minimal Battle HUD: one detected mod button shows the Mods toggle");
         }
 
-        // Orders button: hold & flick up -> Charge! macro (F1 then F3).
+        // Orders button: opens the full native orders HUD (no stripped-down 6-wedge wheel),
+        // immediately pulses DIK_0 (Everyone) to open Warband's native order menu, and survives
+        // per-frame `set_inferred_scene(TouchScene::battle)` updates until Back is tapped.
         for (const auto& b : battle_vis) {
             if (b.id == "orders") {
                 const float ox = b.nx * 2412.0F;
@@ -8106,16 +8108,24 @@ void test_r6_input_shims_and_adaptive_touch() {
                 break;
             }
         }
+        mhub.set_inferred_scene(TouchScene::battle);
+        expect(mhub.current_scene() == TouchScene::orders,
+               "R6 Native Orders: tapping/dragging Orders enters TouchScene::orders and survives battle polling");
         std::uint8_t mk[256]{};
         mhub.tick_frame();
         mhub.fill_dinput_keyboard_state(mk, sizeof(mk));
-        expect(mk[dik::kF1] == 0x80U, "R6 Radial Orders: flick-up starts F1 macro step");
-        mhub.tick_frame();
-        mhub.tick_frame();
-        mhub.tick_frame();
-        mhub.tick_frame();
-        mhub.fill_dinput_keyboard_state(mk, sizeof(mk));
-        expect(mk[dik::kF3] == 0x80U, "R6 Radial Orders: flick-up follows with F3 (Charge!)");
+        expect(mk[dik::k0] == 0x80U && mk[dik::kF1] == 0x00U,
+               "R6 Native Orders: Orders opens Warband native orders via DIK_0 instead of a 6-wedge macro");
+        for (int f = 0; f < 4; ++f) mhub.tick_frame();
+        for (const auto& b : mhub.visible_buttons_snapshot()) {
+            if (b.id == "orders_back") {
+                mhub.on_touch_event(32, 0, b.nx * 2412.0F, b.ny * 1080.0F);
+                mhub.on_touch_event(32, 1, b.nx * 2412.0F, b.ny * 1080.0F);
+                break;
+            }
+        }
+        expect(mhub.current_scene() == TouchScene::battle,
+               "R6 Native Orders: Back returns cleanly to Battle HUD");
 
         // Dialog tap with realistic 22 px finger wobble still clicks at start coords & holds 2 frames.
         mhub.set_inferred_scene(TouchScene::dialog);
@@ -11378,36 +11388,29 @@ int run_recomp_suite(const char* fixture_path) {
                        aim_u->ny < aim_l->ny && aim_l->ny < aim_d->ny && aim_l->nx < aim_u->nx && aim_u->nx < aim_r->nx,
                    "NW drawer: reveals Surrender(P), Salute(V), Volley(F4), Officer(O), and a cross Artillery D-pad");
 
-            // Orders sub-pad exposes full F1-F6 command keys for Commander Battle.
+            // Orders HUD exposes full F1-F6 command keys, Backspace Map, and Back (no 6-wedge custom wheel).
             const TouchButtonSpec* ord_btn = find_vis(vis, "orders");
             expect(ord_btn != nullptr, "NW Battle HUD: Orders button present");
             hub.on_touch_event(46, 0, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
             hub.on_touch_event(46, 1, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
+            hub.set_inferred_scene(TouchScene::battle);
             const auto ord_vis = hub.visible_buttons_snapshot();
+            const TouchButtonSpec* map_btn = find_vis(ord_vis, "orders_map");
             expect(find_vis(ord_vis, "orders_up") != nullptr && find_vis(ord_vis, "orders_down") != nullptr &&
                        find_vis(ord_vis, "orders_choose") != nullptr && find_vis(ord_vis, "orders_f4") != nullptr &&
                        find_vis(ord_vis, "orders_f5") != nullptr && find_vis(ord_vis, "orders_f6") != nullptr &&
-                       find_vis(ord_vis, "orders_back") != nullptr,
-                   "NW Orders sub-pad: exposes F1-F6 for full Commander Battle formation & volley orders");
+                       map_btn != nullptr && find_vis(ord_vis, "orders_back") != nullptr,
+                   "NW Orders HUD: exposes F1-F6, Backspace Map, and Back for full Commander Battle orders");
+            // Verify orders_open pulsed DIK_0 (Everyone) to open Warband's native order menu.
+            hub.tick_frame();
+            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool nw_ord_zero = (ks[dik::k0] == 0x80U);
+            for (int f = 0; f < 4; ++f) hub.tick_frame();
 
-            // Return to battle & verify NW Orders radial flick-down sends Volley (F3 -> F4) and Weapon flick-left sends Sheath (\).
+            // Return to battle & verify Weapon flick-left still sends Sheath (\).
             const TouchButtonSpec* back_btn = find_vis(ord_vis, "orders_back");
             hub.on_touch_event(47, 0, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
             hub.on_touch_event(47, 1, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
-            hub.on_touch_event(48, 0, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F);
-            hub.on_touch_event(48, 2, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F + 75.0F);
-            hub.on_touch_event(48, 1, ord_btn->nx * 1600.0F, ord_btn->ny * 720.0F + 75.0F);
-            hub.tick_frame();
-            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
-            const bool volley_f3 = (ks[dik::kF3] == 0x80U);
-            hub.tick_frame();
-            hub.tick_frame();
-            hub.tick_frame();
-            hub.tick_frame();
-            hub.fill_dinput_keyboard_state(ks, sizeof(ks));
-            const bool volley_f4 = (ks[dik::kF4] == 0x80U);
-            // Flush macro before weapon radial test.
-            for (int f = 0; f < 6; ++f) hub.tick_frame();
             const TouchButtonSpec* wep_btn = find_vis(vis, "switch_weapon");
             hub.on_touch_event(49, 0, wep_btn->nx * 1600.0F, wep_btn->ny * 720.0F);
             hub.on_touch_event(49, 2, wep_btn->nx * 1600.0F - 75.0F, wep_btn->ny * 720.0F);
@@ -11415,8 +11418,8 @@ int run_recomp_suite(const char* fixture_path) {
             hub.tick_frame();
             hub.fill_dinput_keyboard_state(ks, sizeof(ks));
             const bool nw_sheath = (ks[dik::kBackslash] == 0x80U);
-            expect(volley_f3 && volley_f4 && nw_sheath,
-                   "NW radial wheels: Orders flick-down sends Volley (F3->F4) and Weapon flick-left sends Sheath (\\)");
+            expect(nw_ord_zero && nw_sheath,
+                   "NW native orders & weapon wheel: Orders opens native orders (0) and Weapon flick-left sends Sheath (\\)");
         }
 
         // 4. D3DX9 TGA header parsing for Napoleonic Wars shadow/bloom textures (chr_win_shadow.tga)
@@ -11687,7 +11690,7 @@ int run_recomp_suite(const char* fixture_path) {
         }
 
         // 7. v0.1.21: Chat Enter / Send presses DirectInput DIK_RETURN + paces WM_CHAR 1/frame,
-        //    and battle-order menus (native F1..F8 & NW F4..F12) are excluded from B-menu/poll overlays.
+        //    and HUD Orders opens the full native orders system (with ScreenMenuOverlay intact).
         {
             using namespace wse::recomp::shim;
             namespace dik = wse::recomp::shim::dik;
@@ -11744,26 +11747,58 @@ int run_recomp_suite(const char* fixture_path) {
                        burst_f0 && burst_no_early_ret && burst_f1 && burst_f2 && burst_rel,
                    "Chat Enter / Send: presses DirectInput DIK_RETURN + WM_CHAR and paces multi-char text 1/frame");
 
-            // (c) Battle-order menus (native F1..F8 and NW prsnt_new_order_stuff F4..F12) are
-            //     recognized by `is_battle_order_menu_items`, while B-menus (1..0) and polls are NOT.
-            std::vector<ScreenMenuItem> nw_orders;
-            extract_menu_hotkeys_from_widget(
-                "F4 - Movement Orders^F5 - Formation Orders^F6 - Fire Orders",
-                0.02F, 0.55F, 0.0F, 0.0F, 0.40F, 0.12F, 0.02F, 0.02F, 0U, 0.75F,
-                false, true, false, 0U, {}, nw_orders);
-            std::vector<ScreenMenuItem> b_menu;
-            extract_menu_hotkeys_from_widget(
-                "1. Heal^2. Ammo^0. Close",
-                0.02F, 0.45F, 0.0F, 0.0F, 0.40F, 0.12F, 0.02F, 0.02F, 0U, 0.75F,
-                false, true, false, 0U, {}, b_menu);
-            std::vector<ScreenMenuItem> poll_menu;
-            extract_menu_hotkeys_from_widget(
-                "Poll: 1 = Accept, 2 = Decline",
-                0.05F, 0.64F, 0.0F, 0.0F, 0.90F, 0.04F, 0.02F, 0.02F, 0x10U, 0.75F,
-                false, true, false, 0U, {}, poll_menu);
-            expect(nw_orders.size() == 3U && is_battle_order_menu_items(nw_orders) &&
-                       !is_battle_order_menu_items(b_menu) && !is_battle_order_menu_items(poll_menu),
-                   "Battle order exclusion: skips F-key order presentations while preserving B-menus and polls");
+            // (c) Full native orders HUD: tapping Back closes an open native/NW order menu cleanly
+            //     with DIK_ESCAPE, and does NOT press DIK_ESCAPE when no order menu is open.
+            RecompInputHub ohub;
+            ohub.set_screen_size(1600, 720);
+            ohub.on_show_cursor(false);
+            ohub.set_inferred_scene(TouchScene::battle);
+            const TouchButtonSpec* ob = nullptr;
+            const auto bvis = ohub.visible_buttons_snapshot();
+            for (const auto& b : bvis) {
+                if (b.id == "orders") ob = &b;
+            }
+            bool orders_back_esc_ok = false;
+            bool orders_back_no_esc_ok = false;
+            if (ob != nullptr) {
+                ohub.on_touch_event(80, 0, ob->nx * 1600.0F, ob->ny * 720.0F);
+                ohub.on_touch_event(80, 1, ob->nx * 1600.0F, ob->ny * 720.0F);
+                for (int f = 0; f < 5; ++f) ohub.tick_frame();  // drain initial DIK_0 pulse
+                ohub.set_inferred_scene(TouchScene::battle);
+                // Simulate Warband's native order menu being visible on screen.
+                std::vector<ScreenMenuItem> ord_items;
+                extract_menu_hotkeys_from_widget(
+                    "F1 - Movement Orders^F2 - Formation Orders^F3 - Fire Orders",
+                    0.02F, 0.55F, 0.0F, 0.0F, 0.40F, 0.12F, 0.02F, 0.02F, 0U, 0.75F,
+                    true, true, false, 0U, {}, ord_items);
+                ohub.set_screen_menu_items(ord_items);
+                const auto ovis = ohub.visible_buttons_snapshot();
+                const TouchButtonSpec* bb = nullptr;
+                for (const auto& b : ovis) {
+                    if (b.id == "orders_back") bb = &b;
+                }
+                if (bb != nullptr && ohub.current_scene() == TouchScene::orders) {
+                    ohub.on_touch_event(81, 0, bb->nx * 1600.0F, bb->ny * 720.0F);
+                    ohub.on_touch_event(81, 1, bb->nx * 1600.0F, bb->ny * 720.0F);
+                    ohub.tick_frame();
+                    ohub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    orders_back_esc_ok = (ohub.current_scene() == TouchScene::battle && ks[dik::kEscape] == 0x80U);
+                    for (int f = 0; f < 5; ++f) ohub.tick_frame();
+
+                    // Re-open Orders, clear native order items, tap Back -> must NOT fire DIK_ESCAPE.
+                    ohub.set_screen_menu_items({});
+                    ohub.on_touch_event(82, 0, ob->nx * 1600.0F, ob->ny * 720.0F);
+                    ohub.on_touch_event(82, 1, ob->nx * 1600.0F, ob->ny * 720.0F);
+                    for (int f = 0; f < 5; ++f) ohub.tick_frame();
+                    ohub.on_touch_event(83, 0, bb->nx * 1600.0F, bb->ny * 720.0F);
+                    ohub.on_touch_event(83, 1, bb->nx * 1600.0F, bb->ny * 720.0F);
+                    ohub.tick_frame();
+                    ohub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    orders_back_no_esc_ok = (ohub.current_scene() == TouchScene::battle && ks[dik::kEscape] == 0x00U);
+                }
+            }
+            expect(orders_back_esc_ok && orders_back_no_esc_ok,
+                   "Native orders HUD: Back dismisses open native order menu via ESC without pausing when already closed");
         }
     }
     if (g_failures == 0) {

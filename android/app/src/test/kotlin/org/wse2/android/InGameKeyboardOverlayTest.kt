@@ -172,7 +172,7 @@ class InGameKeyboardOverlayTest {
     }
 
     @Test
-    fun screenMenuOverlay_ignoresNativeOrderItemsAndShowsBMenuItems() {
+    fun screenMenuOverlay_showsNativeOrderItemsAndBMenuItems() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val root = FrameLayout(activity)
         activity.setContentView(root)
@@ -185,15 +185,19 @@ class InGameKeyboardOverlayTest {
             onExpandedChanged = { expandedStates.add(it) }
         )
 
-        // Native order items (`ord: true`) must never expand the custom B-menu/poll panel.
+        // Native battle order items (`ord: true`) expand our ScreenMenuOverlay cleanly.
         overlay.applyStateJson(
             """{"v":2,"mode":1,"cursor":false,"items":[{"dik":59,"badge":"F1","label":"Movement Orders","ord":true}]}"""
         )
-        assertTrue(expandedStates.isEmpty() || expandedStates.last() == false)
+        assertEquals(true, expandedStates.lastOrNull())
 
-        // Custom server B-menu / poll items (`ord: false`) expand normally.
+        // Clearing items collapses the overlay cleanly.
+        overlay.applyStateJson("""{"v":3,"mode":1,"cursor":false,"items":[]}""")
+        assertEquals(false, expandedStates.lastOrNull())
+
+        // Custom server B-menu / poll items (`ord: false`) expand normally as well.
         overlay.applyStateJson(
-            """{"v":3,"mode":1,"cursor":false,"items":[{"dik":2,"badge":"1","label":"Accept","ord":false},{"dik":3,"badge":"2","label":"Decline","ord":false}]}"""
+            """{"v":4,"mode":1,"cursor":false,"items":[{"dik":2,"badge":"1","label":"Accept","ord":false},{"dik":3,"badge":"2","label":"Decline","ord":false}]}"""
         )
         assertEquals(true, expandedStates.lastOrNull())
 

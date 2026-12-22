@@ -614,27 +614,8 @@ internal fun detectConnectedInputDevices(): ConnectedInputDevices {
 
 private enum class WheelPreviewMode(@StringRes val labelRes: Int) {
     OFF(R.string.controls_wheel_mode_off),
-    ORDERS(R.string.controls_wheel_mode_orders),
     WEAPON(R.string.controls_wheel_mode_weapon)
 }
-
-private val ORDERS_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
-    "sword" to R.string.controls_wheel_charge,
-    "right" to R.string.controls_wheel_follow,
-    "shield" to R.string.controls_wheel_hold,
-    "mount" to R.string.controls_wheel_cav,
-    "zoom" to R.string.controls_wheel_arch,
-    "formation" to R.string.controls_wheel_inf
-)
-
-private val NW_ORDERS_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
-    "sword" to R.string.controls_wheel_charge,
-    "right" to R.string.controls_wheel_follow,
-    "shield" to R.string.controls_wheel_hold,
-    "volley" to R.string.controls_wheel_volley,
-    "cancel" to R.string.controls_wheel_hold_fire,
-    "zoom" to R.string.controls_wheel_fire_will
-)
 
 private val WEAPON_WHEEL_ITEMS: List<Pair<String, Int>> = listOf(
     "weapon_mode" to R.string.controls_wheel_mode,
@@ -902,7 +883,6 @@ fun ControlsEditorScreen(
                     // Interactive Touch Layout Preview Canvas (adapts to device aspect ratio: 4:3..21:9)
                     val effectiveWheelMode = when {
                         wheelPreviewMode != WheelPreviewMode.OFF -> wheelPreviewMode
-                        selectedScene == EditorScene.BATTLE && selectedButtonId == "orders" -> WheelPreviewMode.ORDERS
                         selectedScene == EditorScene.BATTLE && selectedButtonId == "switch_weapon" -> WheelPreviewMode.WEAPON
                         else -> WheelPreviewMode.OFF
                     }
@@ -1098,8 +1078,7 @@ fun ControlsEditorScreen(
                                         .wseFocusRing()
                                         .clickable {
                                             wheelPreviewMode = when (wheelPreviewMode) {
-                                                WheelPreviewMode.OFF -> WheelPreviewMode.ORDERS
-                                                WheelPreviewMode.ORDERS -> WheelPreviewMode.WEAPON
+                                                WheelPreviewMode.OFF -> WheelPreviewMode.WEAPON
                                                 WheelPreviewMode.WEAPON -> WheelPreviewMode.OFF
                                             }
                                             wheelPreviewWedge = 0
@@ -1272,11 +1251,7 @@ private fun InteractiveRadialWheelPreview(
     theme: TouchThemeSpec,
     onSelectWedge: (Int) -> Unit
 ) {
-    val items = if (mode == WheelPreviewMode.ORDERS) {
-        if (isNapoleonicWars) NW_ORDERS_WHEEL_ITEMS else ORDERS_WHEEL_ITEMS
-    } else {
-        if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
-    }
+    val items = if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
     val count = items.size
     val activeIdx = selectedWedge.coerceIn(0, count - 1)
     val wf = ControlsEditorCodec.parseHexColor(theme.wheelFill)
@@ -1365,7 +1340,7 @@ private fun InteractiveRadialWheelPreview(
                 drawCircle(bf, rIn, c)
                 drawCircle(ar, rIn, c, style = Stroke(2.0f))
                 drawTouchIcon(
-                    iconName = if (mode == WheelPreviewMode.ORDERS) "orders" else "weapon",
+                    iconName = "weapon",
                     cx = c.x,
                     cy = c.y - rIn * 0.20f,
                     radius = rIn * 0.36f,
@@ -1413,11 +1388,7 @@ private fun InteractiveRadialWheelPreview(
                     .height(11.dp)
             ) {
                 Text(
-                    text = if (mode == WheelPreviewMode.ORDERS) {
-                        stringResource(R.string.controls_wheel_cancel)
-                    } else {
-                        stringResource(R.string.controls_wheel_next)
-                    },
+                    text = stringResource(R.string.controls_wheel_next),
                     color = aic,
                     fontSize = 7.5.sp,
                     lineHeight = 9.sp,
@@ -1501,13 +1472,9 @@ private fun ControlsPreviewCanvas(
                 drawCircle(rimCol.copy(alpha = prefs.touchOpacity), sr, Offset(sx, sy), style = Stroke(2f))
                 drawCircle(iconCol.copy(alpha = prefs.touchOpacity), sr * 0.35f, Offset(sx, sy))
 
-                // Live radial wheel preview in center when Orders/Weapon is selected or toggled in theme card
+                // Live radial wheel preview in center when Weapon is selected or toggled in theme card
                 if (wheelPreviewMode != WheelPreviewMode.OFF) {
-                    val items = if (wheelPreviewMode == WheelPreviewMode.ORDERS) {
-                        if (isNapoleonicWars) NW_ORDERS_WHEEL_ITEMS else ORDERS_WHEEL_ITEMS
-                    } else {
-                        if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
-                    }
+                    val items = if (isNapoleonicWars) NW_WEAPON_WHEEL_ITEMS else WEAPON_WHEEL_ITEMS
                     val count = items.size
                     val stepDeg = 360f / count.toFloat()
                     val activeIdx = wheelPreviewWedge.coerceIn(0, count - 1)
@@ -1539,7 +1506,7 @@ private fun ControlsPreviewCanvas(
                     drawCircle(fillCol.copy(alpha = 0.92f), rIn, Offset(wx, wy))
                     drawCircle(activeRimCol, rIn, Offset(wx, wy), style = Stroke(2f))
                     drawTouchIcon(
-                        iconName = if (wheelPreviewMode == WheelPreviewMode.ORDERS) "orders" else "weapon",
+                        iconName = "weapon",
                         cx = wx,
                         cy = wy,
                         radius = rIn * 0.48f,

@@ -743,6 +743,8 @@ public:
             pending_text_cps_.clear();
             text_char_sent_this_frame_ = false;
             text_return_hold_frames_ = 0;
+            has_menu_tap_ = false;
+            last_menu_tap_ms_ = 0U;
             // Release every remaining held physical key (e.g. WASD, RShift, RCtrl, RAlt) so
             // pausing or opening Quick Options never leaves a key stuck down. Left modifiers are
             // reconciled below by recompute_modifiers_locked() so latched toggles don't glitch.
@@ -1454,9 +1456,12 @@ public:
             // When mbTacticalWindow (battle) is on top but the game is showing the mouse cursor
             // (e.g. Viking Conquest's 3D settlement menu, Backspace tactical map, or any mod's
             // interactive in-scene presentation), stay in cursor-tap UI mode instead of covering
-            // the menu with battle controls.
+            // the menu with battle controls. Preserve the active Orders HUD (`TouchScene::orders`)
+            // across battle frames until the player taps Back, opens a cursor UI, or leaves battle.
             const TouchScene effective =
-                (s == TouchScene::battle && cursor_visible_) ? TouchScene::screens : s;
+                (s == TouchScene::battle && cursor_visible_)
+                    ? TouchScene::screens
+                    : ((s == TouchScene::battle && scene_ == TouchScene::orders) ? TouchScene::orders : s);
             const TouchScene prev = scene_;
             scene_ = effective;
             if (effective == TouchScene::battle || effective == TouchScene::orders) {
@@ -2941,6 +2946,8 @@ private:
             menu_flash_ny1_ = item_opt->ny1;
         }
         menu_flash_until_ms_ = now_ms_locked() + 180U;
+        has_menu_tap_ = true;
+        last_menu_tap_ms_ = now_ms_locked();
         enqueue_key_macro_locked(dik_code);
     }
 
@@ -3516,12 +3523,23 @@ private:
             const TouchScene prev = scene_;
             scene_ = TouchScene::orders;
             on_scene_changed_locked(prev, scene_);
+            // Open Warband's full native orders menu immediately (`0` / Everyone selects all
+            // troops and opens `m_ordersContainerWidget` at root state `-1`: F1 Movement,
+            // F2 Formation, F3 Fire, ... — driving both Warband's HUD and `ScreenMenuOverlay`).
+            enqueue_key_macro_locked(dik::k0);
             break;
         }
         case OverlayActionKind::orders_close: {
+            const bool recent_menu_tap = has_menu_tap_ && (now_ms_locked() - last_menu_tap_ms_) < 150U;
+            const bool order_menu_open = is_battle_order_menu_items(screen_menu_items_) && !recent_menu_tap;
             const TouchScene prev = scene_;
             scene_ = TouchScene::battle;
             on_scene_changed_locked(prev, scene_);
+            if (order_menu_open) {
+                // `mbTacticalWindow::updateControls` consumes `DIK_ESCAPE` when an order menu
+                // is open (`m_orderMenuState >= -1`), closing it cleanly without pausing.
+                enqueue_key_macro_locked(dik::kEscape);
+            }
             break;
         }
         case OverlayActionKind::map_look_toggle:
@@ -4675,8 +4693,9 @@ private:
 
         // Battle controls — minimalistic ergonomic 20:9 layout:
         // Core right arc + top-left strip + holdable TAB Battle Map.
-        // Secondary gear/combat actions fold into `switch_weapon`'s radial; troop commands fold into
-        // `orders`'s radial; auto-detected mod buttons (strictly gated by controls.dat) fold behind `mod_menu`.
+        // Secondary gear/combat actions fold into `switch_weapon`'s radial; `orders` opens Warband's
+        // full native orders menu + tactical division/F-key pad (never a stripped-down 6-wedge wheel);
+        // auto-detected mod buttons (strictly gated by controls.dat) fold behind `mod_menu`.
         add({"attack", "Attack", TouchScene::battle, Icon::sword, OverlayActionKind::slide_attack, 0, 0, false, false, 0.905F, 0.71F, 0.165F});
         add({"defend", "Defend", TouchScene::battle, Icon::shield, OverlayActionKind::mouse_button, 0, 1, false, false, 0.785F, 0.74F, 0.130F});
         add({"jump", "Jump", TouchScene::battle, Icon::jump_arrow, OverlayActionKind::key_hold, dik::kSpace, 0, false, false, 0.910F, 0.49F, 0.110F});
@@ -4691,7 +4710,7 @@ private:
         // so `key_hold` ensures every tap emits a fresh rising edge without latching out of sync.
         add({"crouch", "Crouch", TouchScene::battle, Icon::crouch, OverlayActionKind::key_hold, dik::kZ, 0, false, false, 0.065F, 0.44F, 0.098F});
         add({"camera", "Camera", TouchScene::battle, Icon::eye_cam, OverlayActionKind::key_hold, dik::kR, 0, false, false, 0.112F, 0.095F, 0.090F});
-        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_radial, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
+        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_open, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
         add({"mod_menu", "Mods", TouchScene::battle, Icon::star, OverlayActionKind::mod_menu_toggle, 0, 0, false, false, 0.246F, 0.095F, 0.090F});
         add({"orders_more", "More", TouchScene::battle, Icon::orders_more, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.325F, 0.095F, 0.088F, false});
         // Holdable TAB button to view the Battle Map / retreat overview.
@@ -4700,16 +4719,18 @@ private:
         add({"chat_team", "Team", TouchScene::battle, Icon::chat_team, OverlayActionKind::key_hold, dik::kY, 0, false, false, 0.388F, 0.095F, 0.088F});
         add({"chat_local", "Local", TouchScene::battle, Icon::chat_local, OverlayActionKind::key_hold, dik::kO, 0, false, false, 0.461F, 0.095F, 0.088F});
 
-        // Orders F1-F6 command sub-pad + compact 1..9, 0 division / custom-menu keycap strip
-        // (covers Native & NW Commander Battle orders AND acts as a universal fallback keypad
-        // for any exotic server menu rendered only via chat log or texture bitmap).
+        // Full Native Orders HUD: `F1..F6` direct keys (supporting hold-F1 flag placement and NW
+        // SP `F4` orders), `Map` (`Backspace` -> native `prsnt_battle` tactical map), top-right
+        // `Back` (always clear of both Panel & Radial `ScreenMenuOverlay`), and top-bar `1..9, 0`
+        // troop division selector strip positioned cleanly above `ScreenMenuOverlay`.
         add({"orders_up", "F1", TouchScene::orders, Icon::arrow_up, OverlayActionKind::key_hold, dik::kF1, 0, false, false, 0.72F, 0.44F, 0.106F});
         add({"orders_down", "F2", TouchScene::orders, Icon::arrow_down, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.82F, 0.44F, 0.106F});
         add({"orders_choose", "F3", TouchScene::orders, Icon::arrow_right, OverlayActionKind::key_hold, dik::kF3, 0, false, false, 0.92F, 0.44F, 0.106F});
         add({"orders_f4", "F4", TouchScene::orders, Icon::volley_arrows, OverlayActionKind::key_hold, dik::kF4, 0, false, false, 0.72F, 0.62F, 0.106F});
         add({"orders_f5", "F5", TouchScene::orders, Icon::formation_wall, OverlayActionKind::key_hold, dik::kF5, 0, false, false, 0.82F, 0.62F, 0.106F});
         add({"orders_f6", "F6", TouchScene::orders, Icon::crosshair, OverlayActionKind::key_hold, dik::kF6, 0, false, false, 0.92F, 0.62F, 0.106F});
-        add({"orders_back", "Back", TouchScene::orders, Icon::arrow_left, OverlayActionKind::orders_close, 0, 0, false, false, 0.82F, 0.80F, 0.106F});
+        add({"orders_map", "Map", TouchScene::orders, Icon::tactical_map, OverlayActionKind::key_hold, dik::kBackspace, 0, false, false, 0.82F, 0.80F, 0.098F});
+        add({"orders_back", "Back", TouchScene::orders, Icon::arrow_left, OverlayActionKind::orders_close, 0, 0, false, false, 0.935F, 0.085F, 0.092F});
         {
             static constexpr std::uint8_t kNumDiks[10] = {
                 dik::k1, dik::k2, dik::k3, dik::k4, dik::k5,
@@ -4723,9 +4744,9 @@ private:
                 "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"
             };
             for (int n = 0; n < 10; ++n) {
-                const float nx = 0.175F + static_cast<float>(n) * 0.078F;
+                const float nx = 0.135F + static_cast<float>(n) * 0.078F;
                 add({kNumIds[n], kNumLabels[n], TouchScene::orders, Icon::none, OverlayActionKind::key_hold,
-                     kNumDiks[n], 0, false, false, nx, 0.145F, 0.072F});
+                     kNumDiks[n], 0, false, false, nx, 0.080F, 0.072F});
             }
         }
 
@@ -4835,6 +4856,8 @@ private:
     float menu_flash_nx1_ = 0.0F;
     float menu_flash_ny1_ = 0.0F;
     std::uint32_t menu_flash_until_ms_ = 0U;
+    bool has_menu_tap_ = false;
+    std::uint32_t last_menu_tap_ms_ = 0U;
     std::size_t extra_start_index_ = 0U;
     std::vector<ActiveTouch> touches_;
     int stick_pointer_ = -1;

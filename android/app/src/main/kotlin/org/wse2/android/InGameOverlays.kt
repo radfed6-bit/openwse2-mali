@@ -931,6 +931,21 @@ internal class GameImeEditText(context: Context) : EditText(context) {
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val base = super.onCreateInputConnection(outAttrs) ?: return null
         return object : InputConnectionWrapper(base, true) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (isLiveMode?.invoke() == true && text != null) {
+                    val raw = text.toString()
+                    if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
+                        val clean = raw.replace("\r", "").replace("\n", "")
+                        if (clean.isNotEmpty()) {
+                            super.commitText(clean, newCursorPosition)
+                        }
+                        onCommitEnter?.invoke()
+                        return true
+                    }
+                }
+                return super.commitText(text, newCursorPosition)
+            }
+
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
                 if (isLiveMode?.invoke() != true || beforeLength <= 0) {
                     return super.deleteSurroundingText(beforeLength, afterLength)
@@ -1840,8 +1855,7 @@ internal class ScreenMenuOverlay(
                     val badge = o.optString("badge", "")
                     val label = o.optString("label", "").ifBlank { badge }
                     val ord = o.optBoolean("ord", false)
-                    if (ord) continue
-                    nextItems.add(ScreenMenuEntry(dik = dik, badge = badge, label = label, isNativeOrder = false))
+                    nextItems.add(ScreenMenuEntry(dik = dik, badge = badge, label = label, isNativeOrder = ord))
                 }
             }
             val pObj = root.optJSONObject("preview")
@@ -2114,7 +2128,11 @@ internal class ScreenMenuOverlay(
 
     private fun rebuildActiveContent() {
         val items = currentItems
-        panelTitleTv?.text = activity.getString(R.string.screen_menu_generic_title, items.size)
+        val isOrders = items.any { it.isNativeOrder }
+        panelTitleTv?.text = activity.getString(
+            if (isOrders) R.string.screen_menu_orders_title else R.string.screen_menu_generic_title,
+            items.size
+        )
         collapsedChip?.text = if (mode == MenuSelectionMode.RADIAL) {
             activity.getString(R.string.screen_menu_radial_chip_label, items.size)
         } else {
