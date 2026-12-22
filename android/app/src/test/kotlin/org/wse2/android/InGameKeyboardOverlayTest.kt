@@ -146,6 +146,57 @@ class InGameKeyboardOverlayTest {
         input.onEditorAction(EditorInfo.IME_ACTION_SEND)
         assertEquals(listOf("\n"), emitted)
 
+        // Additional Samsung/Android IME Enter paths must commit exactly once (ACTION_UP ignored).
+        emitted.clear()
+        input.onEditorAction(EditorInfo.IME_ACTION_DONE)
+        assertEquals(listOf("\n"), emitted)
+
+        emitted.clear()
+        input.onEditorAction(EditorInfo.IME_ACTION_GO)
+        assertEquals(listOf("\n"), emitted)
+
+        emitted.clear()
+        input.onEditorAction(EditorInfo.IME_ACTION_UNSPECIFIED)
+        assertEquals(listOf("\n"), emitted)
+
+        emitted.clear()
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        assertEquals(emptyList<String>(), emitted)
+
+        emitted.clear()
+        ic.commitText("ok\n", 1)
+        assertEquals(listOf("ok", "\n"), emitted)
+        assertEquals("\u200B", input.text?.toString())
+
         overlay.dismiss()
+    }
+
+    @Test
+    fun screenMenuOverlay_ignoresNativeOrderItemsAndShowsBMenuItems() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+
+        val expandedStates = mutableListOf<Boolean>()
+        val overlay = ScreenMenuOverlay(
+            activity = activity,
+            parent = root,
+            onTriggerKey = {},
+            onExpandedChanged = { expandedStates.add(it) }
+        )
+
+        // Native order items (`ord: true`) must never expand the custom B-menu/poll panel.
+        overlay.applyStateJson(
+            """{"v":2,"mode":1,"cursor":false,"items":[{"dik":59,"badge":"F1","label":"Movement Orders","ord":true}]}"""
+        )
+        assertTrue(expandedStates.isEmpty() || expandedStates.last() == false)
+
+        // Custom server B-menu / poll items (`ord: false`) expand normally.
+        overlay.applyStateJson(
+            """{"v":3,"mode":1,"cursor":false,"items":[{"dik":2,"badge":"1","label":"Accept","ord":false},{"dik":3,"badge":"2","label":"Decline","ord":false}]}"""
+        )
+        assertEquals(true, expandedStates.lastOrNull())
+
+        overlay.destroy()
     }
 }

@@ -139,12 +139,12 @@
 
     <string name="settings_section_touch_sensors">Touch, sensors &amp; controls</string>
     <string name="settings_open_controls_editor">Open Controls Editor (buttons, icons, colors &amp; controller)</string>
-    <string name="settings_menu_format_title">In-game B-menus &amp; orders format</string>
+    <string name="settings_menu_format_title">In-game B-menus &amp; polls format</string>
     <string name="settings_menu_format_panel">Panel</string>
     <string name="settings_menu_format_preview">Hold preview</string>
     <string name="settings_menu_format_radial">Radial wheel</string>
     <string name="settings_menu_format_direct">Direct tap</string>
-    <string name="settings_menu_format_panel_desc">Large scrollable mobile list for B-menus, polls and battle orders</string>
+    <string name="settings_menu_format_panel_desc">Large scrollable mobile list for B-menus and multiplayer polls</string>
     <string name="settings_menu_format_preview_desc">Touch &amp; slide near menu rows with a large top preview banner; swipe aside to cancel</string>
     <string name="settings_menu_format_radial_desc">Large touch radial wheel built from live menu items (tap or drag to pick)</string>
     <string name="settings_menu_format_direct_desc">Original system: tap small game menu rows directly on screen</string>

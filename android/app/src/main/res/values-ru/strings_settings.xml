@@ -139,12 +139,12 @@
 
     <string name="settings_section_touch_sensors">Сенсор, датчики и управление</string>
     <string name="settings_open_controls_editor">Открыть редактор управления (кнопки, значки, цвета и геймпад)</string>
-    <string name="settings_menu_format_title">Формат B-меню и приказов</string>
+    <string name="settings_menu_format_title">Формат B-меню и опросов</string>
     <string name="settings_menu_format_panel">Панель</string>
     <string name="settings_menu_format_preview">Превью</string>
     <string name="settings_menu_format_radial">Колесо</string>
     <string name="settings_menu_format_direct">Прямой тап</string>
-    <string name="settings_menu_format_panel_desc">Крупная прокручиваемая мобильная панель со списком пунктов B-меню, опросов и приказов</string>
+    <string name="settings_menu_format_panel_desc">Крупная прокручиваемая мобильная панель со списком пунктов B-меню и опросов</string>
     <string name="settings_menu_format_preview_desc">Удержание и ведение пальцем рядом с меню с крупной верхней плашкой превью (в сторону — отмена)</string>
     <string name="settings_menu_format_radial_desc">Крупное радиальное колесо из живых пунктов меню (выбор тапом или свайпом)</string>
     <string name="settings_menu_format_direct_desc">Оригинальная система: прямой тап по пунктам меню на экране игры</string>

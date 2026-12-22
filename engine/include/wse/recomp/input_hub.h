@@ -740,6 +740,9 @@ public:
             macro_keys_.clear();
             macro_hold_frames_ = 0;
             macro_gap_frames_ = 0;
+            pending_text_cps_.clear();
+            text_char_sent_this_frame_ = false;
+            text_return_hold_frames_ = 0;
             // Release every remaining held physical key (e.g. WASD, RShift, RCtrl, RAlt) so
             // pausing or opening Quick Options never leaves a key stuck down. Left modifiers are
             // reconciled below by recompute_modifiers_locked() so latched toggles don't glitch.
@@ -1680,46 +1683,54 @@ public:
         sink(0x0102U, codepoint, lp);  // WM_CHAR
     }
 
-    // Injects UTF-16 / ASCII text from Android's soft keyboard or physical keyboard into USER32 `WM_CHAR`.
+    // Injects UTF-16 / ASCII text from Android's soft keyboard or physical keyboard into USER32 `WM_CHAR`
+    // (and DirectInput `DIK_RETURN` on newline, which Warband's multiplayer chat & console require to submit).
+    // Warband keeps only a single `WM_CHAR` slot per frame, so multi-character strings / rapid bursts are
+    // paced one codepoint per presented frame while delivering the first character immediately when idle.
     void inject_text_utf8(std::string_view utf8) {
         PostWindowMsgFn sink;
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> immediate_msgs;
         {
             const std::lock_guard<std::mutex> lock(m_);
             sink = post_msg_;
-        }
-        if (!sink) return;
-        std::size_t i = 0U;
-        while (i < utf8.size()) {
-            std::uint32_t cp = 0U;
-            const auto b0 = static_cast<std::uint8_t>(utf8[i]);
-            if (b0 < 0x80U) {
-                cp = b0;
-                i += 1U;
-            } else if ((b0 & 0xE0U) == 0xC0U && i + 1U < utf8.size()) {
-                cp = ((b0 & 0x1FU) << 6U) | (static_cast<std::uint8_t>(utf8[i + 1U]) & 0x3FU);
-                i += 2U;
-            } else if ((b0 & 0xF0U) == 0xE0U && i + 2U < utf8.size()) {
-                cp = ((b0 & 0x0FU) << 12U) | ((static_cast<std::uint8_t>(utf8[i + 1U]) & 0x3FU) << 6U) |
-                     (static_cast<std::uint8_t>(utf8[i + 2U]) & 0x3FU);
-                i += 3U;
-            } else {
-                ++i;
-                continue;
+            std::size_t i = 0U;
+            while (i < utf8.size() && pending_text_cps_.size() < 1024U) {
+                std::uint32_t cp = 0U;
+                const auto b0 = static_cast<std::uint8_t>(utf8[i]);
+                if (b0 < 0x80U) {
+                    cp = b0;
+                    i += 1U;
+                } else if ((b0 & 0xE0U) == 0xC0U && i + 1U < utf8.size()) {
+                    cp = ((b0 & 0x1FU) << 6U) | (static_cast<std::uint8_t>(utf8[i + 1U]) & 0x3FU);
+                    i += 2U;
+                } else if ((b0 & 0xF0U) == 0xE0U && i + 2U < utf8.size()) {
+                    cp = ((b0 & 0x0FU) << 12U) | ((static_cast<std::uint8_t>(utf8[i + 1U]) & 0x3FU) << 6U) |
+                         (static_cast<std::uint8_t>(utf8[i + 2U]) & 0x3FU);
+                    i += 3U;
+                } else {
+                    ++i;
+                    continue;
+                }
+                if (cp == '\r') {
+                    if (i < utf8.size() && utf8[i] == '\n') ++i;
+                    cp = '\n';
+                }
+                if (cp == '\n' || cp == '\b' || cp <= 0xFFFFU) {
+                    pending_text_cps_.push_back(cp);
+                }
             }
-            if (cp == '\n') {
-                const std::uint64_t lp_down = make_key_lparam(dik::kReturn, true, false);
-                const std::uint64_t lp_up = make_key_lparam(dik::kReturn, false, true);
-                sink(0x0100U, 0x0DU, lp_down);  // VK_RETURN
-                sink(0x0102U, 0x0DU, lp_down);
-                sink(0x0101U, 0x0DU, lp_up);
-            } else if (cp == '\b') {
-                const std::uint64_t lp_down = make_key_lparam(dik::kBackspace, true, false);
-                const std::uint64_t lp_up = make_key_lparam(dik::kBackspace, false, true);
-                sink(0x0100U, 0x08U, lp_down);  // VK_BACK
-                sink(0x0102U, 0x08U, lp_down);
-                sink(0x0101U, 0x08U, lp_up);
-            } else if (cp <= 0xFFFFU) {
-                sink(0x0102U, cp, 1U);  // WM_CHAR
+            if (!text_char_sent_this_frame_ && !pending_text_cps_.empty()) {
+                const std::uint32_t next_cp = pending_text_cps_.front();
+                if (!(next_cp == '\n' && text_return_hold_frames_ > 0)) {
+                    pending_text_cps_.pop_front();
+                    emit_single_text_cp_locked(next_cp, immediate_msgs);
+                    text_char_sent_this_frame_ = true;
+                }
+            }
+        }
+        if (sink) {
+            for (const auto& ev : immediate_msgs) {
+                sink(ev.first, ev.second.first, ev.second.second);
             }
         }
     }
@@ -2114,6 +2125,25 @@ public:
                 cursor_x_ = screen_w_ / 2;
                 cursor_y_ = screen_h_ / 2;
                 relative_cursor_read_ = false;
+            }
+
+            // Release DirectInput DIK_RETURN held by soft-keyboard Enter / Send once Warband has sampled it,
+            // and drain at most one queued soft-keyboard character per frame so Warband's single-slot
+            // `WM_CHAR` buffer never overwrites characters in bursts, drafts, or pastes.
+            bool return_busy = (text_return_hold_frames_ > 0);
+            if (text_return_hold_frames_ > 0) {
+                if (--text_return_hold_frames_ == 0) {
+                    set_key_locked(dik::kReturn, false);
+                }
+            }
+            text_char_sent_this_frame_ = false;
+            if (!pending_text_cps_.empty()) {
+                const std::uint32_t next_cp = pending_text_cps_.front();
+                if (!(next_cp == '\n' && return_busy)) {
+                    pending_text_cps_.pop_front();
+                    emit_single_text_cp_locked(next_cp, queued_msgs);
+                    text_char_sent_this_frame_ = true;
+                }
             }
 
             // One-frame pulse release for discrete UI & cheat chord actions.
@@ -2555,6 +2585,32 @@ private:
 
     void reset_menu_zoom_locked() noexcept {
         menu_zoom_ = MenuZoomView{1.0F, 0.5F, 0.5F};
+    }
+
+    void emit_single_text_cp_locked(
+        std::uint32_t cp,
+        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& out_msgs) {
+        if (cp == '\n') {
+            // Press DirectInput DIK_RETURN before posting WM_CHAR(0x0D): Warband's multiplayer
+            // global/team chat and console (`mbTacticalWindow::updateControls`) commit only on a
+            // DirectInput DIK_RETURN / DIK_NUMPADENTER rising edge, while regular UI text boxes
+            // and NW local chat (`prsnt_multiplayer_custom_chat`) commit on WM_CHAR(0x0D).
+            set_key_locked(dik::kReturn, true);
+            text_return_hold_frames_ = 2;
+            const std::uint64_t lp_down = make_key_lparam(dik::kReturn, true, false);
+            const std::uint64_t lp_up = make_key_lparam(dik::kReturn, false, true);
+            out_msgs.push_back({0x0100U, {0x0DU, lp_down}});  // WM_KEYDOWN VK_RETURN
+            out_msgs.push_back({0x0102U, {0x0DU, lp_down}});  // WM_CHAR '\r'
+            out_msgs.push_back({0x0101U, {0x0DU, lp_up}});    // WM_KEYUP VK_RETURN
+        } else if (cp == '\b') {
+            const std::uint64_t lp_down = make_key_lparam(dik::kBackspace, true, false);
+            const std::uint64_t lp_up = make_key_lparam(dik::kBackspace, false, true);
+            out_msgs.push_back({0x0100U, {0x08U, lp_down}});  // WM_KEYDOWN VK_BACK
+            out_msgs.push_back({0x0102U, {0x08U, lp_down}});  // WM_CHAR '\b'
+            out_msgs.push_back({0x0101U, {0x08U, lp_up}});    // WM_KEYUP VK_BACK
+        } else if (cp <= 0xFFFFU) {
+            out_msgs.push_back({0x0102U, {cp, 1U}});  // WM_CHAR
+        }
     }
 
     void set_key_locked(std::uint8_t dik_code, bool down) {
@@ -4837,6 +4893,9 @@ private:
     std::uint8_t macro_active_dik_ = 0U;
     int macro_hold_frames_ = 0;
     int macro_gap_frames_ = 0;
+    std::deque<std::uint32_t> pending_text_cps_;
+    bool text_char_sent_this_frame_ = false;
+    int text_return_hold_frames_ = 0;
     float pinch_prev_dist_ = 0.0F;
     float pinch_prev_mid_x_ = 0.0F;
     float pinch_prev_mid_y_ = 0.0F;

@@ -839,6 +839,24 @@ inline void resolve_screen_menu_overlaps(std::vector<ScreenMenuItem>& items) noe
     }
 }
 
+[[nodiscard]] inline bool is_function_key_dik(std::uint8_t dik) noexcept {
+    return (dik >= menu_dik::kF1 && dik <= menu_dik::kF10) ||
+           dik == menu_dik::kF11 || dik == menu_dik::kF12;
+}
+
+// True when a scanned menu item batch belongs to a battle-order menu (Warband's native F1..F8
+// order list or Napoleonic Wars' `prsnt_new_order_stuff` F4..F12 order list), which should stay
+// on the game's original order system rather than popping up the custom B-menu / poll overlay.
+[[nodiscard]] inline bool is_battle_order_menu_items(const std::vector<ScreenMenuItem>& items) noexcept {
+    if (items.empty()) return false;
+    for (const auto& it : items) {
+        if (!it.from_native_order && !is_function_key_dik(it.dik_code)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Serializes the active live screen-menu items and preview state as compact JSON for Android's
 // native Panel / Preview / Radial overlays.
 [[nodiscard]] inline std::string serialize_screen_menu_json(std::uint64_t version,

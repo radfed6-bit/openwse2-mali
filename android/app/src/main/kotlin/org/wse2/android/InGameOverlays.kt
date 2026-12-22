@@ -976,11 +976,14 @@ internal class GameImeEditText(context: Context) : EditText(context) {
                         if (event.action == KeyEvent.ACTION_UP) {
                             return true
                         }
-                    } else if (event.action == KeyEvent.ACTION_DOWN &&
-                        (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
-                    ) {
-                        onCommitEnter?.invoke()
-                        return true
+                    } else if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                        if (event.action == KeyEvent.ACTION_DOWN) {
+                            onCommitEnter?.invoke()
+                            return true
+                        }
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            return true
+                        }
                     }
                 }
                 return super.sendKeyEvent(event)
@@ -989,8 +992,8 @@ internal class GameImeEditText(context: Context) : EditText(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (isLiveMode?.invoke() == true && event.action == KeyEvent.ACTION_DOWN) {
-            if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+        if (isLiveMode?.invoke() == true) {
+            if (event.keyCode == KeyEvent.KEYCODE_DEL && event.action == KeyEvent.ACTION_DOWN) {
                 val beforeDeletes = getBackspaceCount?.invoke() ?: 0
                 val handled = super.dispatchKeyEvent(event)
                 val emitted = ((getBackspaceCount?.invoke() ?: beforeDeletes) - beforeDeletes).coerceAtLeast(0)
@@ -1000,8 +1003,13 @@ internal class GameImeEditText(context: Context) : EditText(context) {
                 return handled || true
             }
             if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                onCommitEnter?.invoke()
-                return true
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    onCommitEnter?.invoke()
+                    return true
+                }
+                if (event.action == KeyEvent.ACTION_UP) {
+                    return true
+                }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -1116,6 +1124,7 @@ internal class InGameKeyboardOverlay(
 
         fun resetLiveBuffer() {
             ignoreWatcher = true
+            input.text?.let { BaseInputConnection.removeComposingSpans(it) }
             input.setText(SENTINEL_STR)
             input.setSelection(1)
             lastLiveVisible = ""
@@ -1234,6 +1243,7 @@ internal class InGameKeyboardOverlay(
                 repeat(count) { onText("\b") }
             }
             onCommitEnter = { commitEnter() }
+            isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
@@ -1241,7 +1251,6 @@ internal class InGameKeyboardOverlay(
             setTextColor(s.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = s.manrope
-            isSingleLine = true
             background = null
             setPadding(s.dp(12), s.dp(8), s.dp(12), s.dp(8))
         }
@@ -1311,6 +1320,14 @@ internal class InGameKeyboardOverlay(
                     repeat(deleted) { onText("\b") }
                 }
                 if (added.isNotEmpty()) {
+                    if (added.indexOf('\n') >= 0 || added.indexOf('\r') >= 0) {
+                        val clean = added.replace("\r", "").replace("\n", "")
+                        if (clean.isNotEmpty()) {
+                            onText(clean)
+                        }
+                        commitEnter()
+                        return
+                    }
                     if (stickyCtrl || stickyAlt) {
                         val ch = added.first().uppercaseChar()
                         val dik = asciiToDik(ch)
@@ -1339,11 +1356,16 @@ internal class InGameKeyboardOverlay(
         })
 
         input.setOnEditorActionListener { _, actionId, event ->
-            if (actionId == EditorInfo.IME_ACTION_SEND ||
+            val isEnterAction = actionId == EditorInfo.IME_ACTION_SEND ||
                 actionId == EditorInfo.IME_ACTION_DONE ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-            ) {
-                commitEnter()
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                (actionId == EditorInfo.IME_ACTION_UNSPECIFIED &&
+                    (event == null || event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER))
+            if (isEnterAction) {
+                if (event == null || event.action == KeyEvent.ACTION_DOWN) {
+                    commitEnter()
+                }
                 true
             } else {
                 false
@@ -1818,7 +1840,8 @@ internal class ScreenMenuOverlay(
                     val badge = o.optString("badge", "")
                     val label = o.optString("label", "").ifBlank { badge }
                     val ord = o.optBoolean("ord", false)
-                    nextItems.add(ScreenMenuEntry(dik = dik, badge = badge, label = label, isNativeOrder = ord))
+                    if (ord) continue
+                    nextItems.add(ScreenMenuEntry(dik = dik, badge = badge, label = label, isNativeOrder = false))
                 }
             }
             val pObj = root.optJSONObject("preview")
@@ -2091,12 +2114,7 @@ internal class ScreenMenuOverlay(
 
     private fun rebuildActiveContent() {
         val items = currentItems
-        val hasOrders = items.any { it.isNativeOrder }
-        panelTitleTv?.text = if (hasOrders) {
-            activity.getString(R.string.screen_menu_orders_title)
-        } else {
-            activity.getString(R.string.screen_menu_generic_title, items.size)
-        }
+        panelTitleTv?.text = activity.getString(R.string.screen_menu_generic_title, items.size)
         collapsedChip?.text = if (mode == MenuSelectionMode.RADIAL) {
             activity.getString(R.string.screen_menu_radial_chip_label, items.size)
         } else {

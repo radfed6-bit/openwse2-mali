@@ -11685,6 +11685,86 @@ int run_recomp_suite(const char* fixture_path) {
             expect(scrub_ok && cancel_ok && suppressed_ok && native_trigger_ok,
                    "Menu selection formats: Hold-Preview scrubs & cancels cleanly, Panel/Radial native trigger works without duplicate taps");
         }
+
+        // 7. v0.1.21: Chat Enter / Send presses DirectInput DIK_RETURN + paces WM_CHAR 1/frame,
+        //    and battle-order menus (native F1..F8 & NW F4..F12) are excluded from B-menu/poll overlays.
+        {
+            using namespace wse::recomp::shim;
+            namespace dik = wse::recomp::shim::dik;
+
+            RecompInputHub thub;
+            struct PostedWm {
+                std::uint32_t msg;
+                std::uint64_t wp;
+            };
+            std::vector<PostedWm> wms;
+            thub.set_window_msg_sink([&](std::uint32_t msg, std::uint64_t wp, std::uint64_t) {
+                wms.push_back({msg, wp});
+            });
+
+            // (a) Single newline immediately presses DirectInput DIK_RETURN (needed by Warband
+            //     multiplayer chat `mbTacticalWindow::updateControls`) AND emits WM_KEYDOWN/WM_CHAR/WM_KEYUP,
+            //     staying held for 1 tick_frame() and releasing cleanly on the 2nd tick_frame().
+            thub.inject_text_utf8("\n");
+            std::uint8_t ks[256]{};
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool ret_down_now = (ks[dik::kReturn] == 0x80U);
+            const bool ret_wms_now = (wms.size() == 3U && wms[0].msg == 0x0100U && wms[0].wp == 0x0DU &&
+                                      wms[1].msg == 0x0102U && wms[1].wp == 0x0DU &&
+                                      wms[2].msg == 0x0101U && wms[2].wp == 0x0DU);
+            thub.tick_frame();
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool ret_held_f1 = (ks[dik::kReturn] == 0x80U);
+            thub.tick_frame();
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool ret_rel_f2 = (ks[dik::kReturn] == 0x00U);
+
+            // (b) Multi-character string + newline (Draft mode / IME word commit + Send) paces
+            //     1 codepoint per frame so Warband's single-slot WM_CHAR buffer never drops letters,
+            //     and fires DIK_RETURN only after all preceding letters have been delivered.
+            wms.clear();
+            thub.inject_text_utf8("gg\n");
+            const bool burst_f0 = (wms.size() == 1U && wms[0].msg == 0x0102U && wms[0].wp == 'g');
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool burst_no_early_ret = (ks[dik::kReturn] == 0x00U);
+            wms.clear();
+            thub.tick_frame();
+            const bool burst_f1 = (wms.size() == 1U && wms[0].msg == 0x0102U && wms[0].wp == 'g');
+            wms.clear();
+            thub.tick_frame();
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool burst_f2 = (ks[dik::kReturn] == 0x80U && wms.size() == 3U &&
+                                   wms[1].msg == 0x0102U && wms[1].wp == 0x0DU);
+            thub.tick_frame();
+            thub.tick_frame();
+            thub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool burst_rel = (ks[dik::kReturn] == 0x00U);
+
+            expect(ret_down_now && ret_wms_now && ret_held_f1 && ret_rel_f2 &&
+                       burst_f0 && burst_no_early_ret && burst_f1 && burst_f2 && burst_rel,
+                   "Chat Enter / Send: presses DirectInput DIK_RETURN + WM_CHAR and paces multi-char text 1/frame");
+
+            // (c) Battle-order menus (native F1..F8 and NW prsnt_new_order_stuff F4..F12) are
+            //     recognized by `is_battle_order_menu_items`, while B-menus (1..0) and polls are NOT.
+            std::vector<ScreenMenuItem> nw_orders;
+            extract_menu_hotkeys_from_widget(
+                "F4 - Movement Orders^F5 - Formation Orders^F6 - Fire Orders",
+                0.02F, 0.55F, 0.0F, 0.0F, 0.40F, 0.12F, 0.02F, 0.02F, 0U, 0.75F,
+                false, true, false, 0U, {}, nw_orders);
+            std::vector<ScreenMenuItem> b_menu;
+            extract_menu_hotkeys_from_widget(
+                "1. Heal^2. Ammo^0. Close",
+                0.02F, 0.45F, 0.0F, 0.0F, 0.40F, 0.12F, 0.02F, 0.02F, 0U, 0.75F,
+                false, true, false, 0U, {}, b_menu);
+            std::vector<ScreenMenuItem> poll_menu;
+            extract_menu_hotkeys_from_widget(
+                "Poll: 1 = Accept, 2 = Decline",
+                0.05F, 0.64F, 0.0F, 0.0F, 0.90F, 0.04F, 0.02F, 0.02F, 0x10U, 0.75F,
+                false, true, false, 0U, {}, poll_menu);
+            expect(nw_orders.size() == 3U && is_battle_order_menu_items(nw_orders) &&
+                       !is_battle_order_menu_items(b_menu) && !is_battle_order_menu_items(poll_menu),
+                   "Battle order exclusion: skips F-key order presentations while preserving B-menus and polls");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");
