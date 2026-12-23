@@ -1,9 +1,9 @@
-# OpenWSE2 (`radfed6-bit/openwse2-mali`)
+# OpenWSE2 (`radfed6-bit/openwse2-nw`)
 
 **Play Mount & Blade: Warband with WSE2 on your Android phone — including ARM Mali devices,
 online multiplayer, and Napoleonic Wars DLC.**
 
-This repository is the [`radfed6-bit/openwse2-mali`](https://github.com/radfed6-bit/openwse2-mali) fork of
+This repository is the [`radfed6-bit/openwse2-nw`](https://github.com/radfed6-bit/openwse2-nw) fork of
 [WSE2 Android (`dariusaTUFFjr/openwse2`)](https://github.com/dariusaTUFFjr/openwse2). It runs your
 own 64-bit Windows copy of Warband with WSE2 (Warband Script Enhancer 2) natively on Android via
 ahead-of-time x86-64-to-ARM64 translation, Vulkan rendering, and AAudio, and extends upstream with
@@ -125,8 +125,8 @@ running Mount & Blade: Warband and Napoleonic Wars.
 ## Getting started
 
 1. **Install the APK:** download the latest release from this fork's
-   [Releases](https://github.com/radfed6-bit/openwse2-mali/releases) page (or grab the latest CI build
-   artifact from [GitHub Actions](https://github.com/radfed6-bit/openwse2-mali/actions)).
+   [Releases](https://github.com/radfed6-bit/openwse2-nw/releases) page (or grab the latest CI build
+   artifact from [GitHub Actions](https://github.com/radfed6-bit/openwse2-nw/actions)).
 2. **Copy your Warband folder to the phone,** including `Modules/` (DLC and mods).
 3. **Open the app and select that folder.** Installed modules are detected automatically.
 4. *(Optional, for online multiplayer)* Open **Settings** and enter your own Warband / Napoleonic

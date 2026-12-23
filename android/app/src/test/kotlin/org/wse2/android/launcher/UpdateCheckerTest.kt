@@ -35,11 +35,11 @@ class UpdateCheckerTest {
     @Test
     fun updateEndpointsPointToForkRepository() {
         assertEquals(
-            "https://api.github.com/repos/radfed6-bit/openwse2-mali/releases/latest",
+            "https://api.github.com/repos/radfed6-bit/openwse2-nw/releases/latest",
             UpdateChecker.LATEST_RELEASE_API_URL
         )
         assertEquals(
-            "https://github.com/radfed6-bit/openwse2-mali/releases/",
+            "https://github.com/radfed6-bit/openwse2-nw/releases/",
             UpdateChecker.ALLOWED_RELEASE_URL_PREFIX
         )
     }
@@ -49,7 +49,7 @@ class UpdateCheckerTest {
         val json = """
             {
               "tag_name": "v0.1.8",
-              "html_url": "https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.8",
+              "html_url": "https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.8",
               "draft": false,
               "prerelease": false,
               "body": "## What's New\r\n- Faster battles\r\n- Bug fixes"
@@ -59,7 +59,7 @@ class UpdateCheckerTest {
         assertNotNull(update)
         assertEquals("v0.1.8", update!!.tagName)
         assertEquals("v0.1.8", update.versionLabel)
-        assertEquals("https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.8", update.releaseUrl)
+        assertEquals("https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.8", update.releaseUrl)
         assertTrue(update.notes.contains("What's New"))
         assertTrue(update.notes.contains("- Faster battles"))
         assertFalse(update.notes.contains("##"))
@@ -67,16 +67,16 @@ class UpdateCheckerTest {
 
     @Test
     fun parseLatestReleaseIgnoresSameOlderDraftPrereleaseAndUntrustedUrl() {
-        val same = """{"tag_name":"v0.1.7","html_url":"https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.7"}"""
+        val same = """{"tag_name":"v0.1.7","html_url":"https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.7"}"""
         assertNull(UpdateChecker.parseLatestRelease(same, "0.1.7"))
 
-        val older = """{"tag_name":"v0.1.6","html_url":"https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.6"}"""
+        val older = """{"tag_name":"v0.1.6","html_url":"https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.6"}"""
         assertNull(UpdateChecker.parseLatestRelease(older, "0.1.7"))
 
-        val draft = """{"tag_name":"v0.1.8","draft":true,"html_url":"https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.8"}"""
+        val draft = """{"tag_name":"v0.1.8","draft":true,"html_url":"https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.8"}"""
         assertNull(UpdateChecker.parseLatestRelease(draft, "0.1.7"))
 
-        val pre = """{"tag_name":"v0.1.8","prerelease":true,"html_url":"https://github.com/radfed6-bit/openwse2-mali/releases/tag/v0.1.8"}"""
+        val pre = """{"tag_name":"v0.1.8","prerelease":true,"html_url":"https://github.com/radfed6-bit/openwse2-nw/releases/tag/v0.1.8"}"""
         assertNull(UpdateChecker.parseLatestRelease(pre, "0.1.7"))
 
         val evilUrl = """{"tag_name":"v0.1.8","html_url":"https://evil.example/malware.apk"}"""
@@ -87,20 +87,20 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.parseLatestRelease(upstreamUrl, "0.1.7"))
 
         val traversalUrl =
-            """{"tag_name":"v0.1.8","html_url":"https://github.com/radfed6-bit/openwse2-mali/releases/../../other/repo"}"""
+            """{"tag_name":"v0.1.8","html_url":"https://github.com/radfed6-bit/openwse2-nw/releases/../../other/repo"}"""
         assertNull(UpdateChecker.parseLatestRelease(traversalUrl, "0.1.7"))
 
         val nullFields = """{"tag_name":"v0.1.8","html_url":null,"body":null}"""
         val okNullFields = UpdateChecker.parseLatestRelease(nullFields, "0.1.7")
         assertNotNull(okNullFields)
         assertEquals("", okNullFields!!.notes)
-        assertEquals("https://github.com/radfed6-bit/openwse2-mali/releases/latest", okNullFields.releaseUrl)
+        assertEquals("https://github.com/radfed6-bit/openwse2-nw/releases/latest", okNullFields.releaseUrl)
 
         val fallbackUrl = """{"tag_name":"0.1.8","html_url":""}"""
         val okFallback = UpdateChecker.parseLatestRelease(fallbackUrl, "0.1.7")
         assertNotNull(okFallback)
         assertEquals("v0.1.8", okFallback!!.versionLabel)
-        assertEquals("https://github.com/radfed6-bit/openwse2-mali/releases/latest", okFallback.releaseUrl)
+        assertEquals("https://github.com/radfed6-bit/openwse2-nw/releases/latest", okFallback.releaseUrl)
 
         assertNull(UpdateChecker.parseLatestRelease("not json", "0.1.7"))
     }
