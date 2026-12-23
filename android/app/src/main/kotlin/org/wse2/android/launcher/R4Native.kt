@@ -252,6 +252,14 @@ object R4Native {
     @JvmStatic
     external fun nativeTriggerScreenMenuKey(dikCode: Int)
 
+    /** Holds or releases a DirectInput key continuously from ScreenMenuOverlay (e.g. Hold-F1 flag). */
+    @JvmStatic
+    external fun nativeHoldScreenMenuKey(dikCode: Int, down: Boolean)
+
+    /** Applies relative camera look deltas while aiming Warband's Hold-F1 flag from an overlay. */
+    @JvmStatic
+    external fun nativeAddTouchLookDelta(dx: Float, dy: Float)
+
     /**
      * Performs an HTTP/HTTPS request on behalf of native `WINHTTP.dll` / `URLDownloadToFileA`
      * shims using Android's system TLS stack (`HttpURLConnection`).

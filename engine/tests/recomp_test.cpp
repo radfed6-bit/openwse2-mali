@@ -11800,6 +11800,135 @@ int run_recomp_suite(const char* fixture_path) {
             expect(orders_back_esc_ok && orders_back_no_esc_ok,
                    "Native orders HUD: Back dismisses open native order menu via ESC without pausing when already closed");
         }
+
+        // 8. v0.1.22 ("Loyalist"): TAB scoreboard filter, tap-menu/hold-wheel Orders, and Hold-F1 flag aiming
+        {
+            using namespace wse::recomp::shim;
+            namespace dik = wse::recomp::shim::dik;
+
+            // (a) Scoreboard anti-false-positive: reject standalone "( 0 )", "( 2 )", "[1]" team score badges
+            //     and detect EN/RU multiplayer scoreboard header markers.
+            std::vector<ScreenMenuItem> sb_noise;
+            for (const char* badge : {"( 0 )", "( 2 )", "(5)", "[1]", "{3}", "<4>"}) {
+                extract_menu_hotkeys_from_widget(
+                    badge, 0.20F, 0.62F, 0.0F, 0.0F, 0.12F, 0.04F, 0.02F, 0.02F, 0U, 0.75F,
+                    false, true, false, 0U, {}, sb_noise);
+            }
+            const std::uint32_t en_sb = scoreboard_marker_bits("Player Name") |
+                                        scoreboard_marker_bits("Kills") |
+                                        scoreboard_marker_bits("Deaths") |
+                                        scoreboard_marker_bits("Ping");
+            const std::uint32_t ru_sb = scoreboard_marker_bits("\xD0\xA3\xD0\xB1\xD0\xB8\xD0\xB9\xD1\x81\xD1\x82\xD0\xB2\xD0\xB0") |
+                                        scoreboard_marker_bits("\xD0\x9F\xD0\xB8\xD0\xBD\xD0\xB3");
+            const std::uint32_t non_sb = scoreboard_marker_bits("1. Heal Self") |
+                                         scoreboard_marker_bits("2. Drop Ammo");
+            expect(sb_noise.empty() && is_scoreboard_marker_mask(en_sb) &&
+                       is_scoreboard_marker_mask(ru_sb) && !is_scoreboard_marker_mask(non_sb),
+                   "Scoreboard guard: rejects standalone '( 0 )'/'( 2 )' numbers and identifies EN/RU scoreboards");
+
+            // (b) RecompInputHub TAB-held state, tap-menu vs hold-wheel Orders, and Hold-F1 flag aiming.
+            RecompInputHub lhub;
+            lhub.set_screen_size(1600, 720);
+            lhub.on_show_cursor(false);
+            lhub.set_inferred_scene(TouchScene::battle);
+            const auto bvis = lhub.visible_buttons_snapshot();
+            const TouchButtonSpec* tab_btn = nullptr;
+            const TouchButtonSpec* ord_btn = nullptr;
+            for (const auto& b : bvis) {
+                if (b.id == "battle_tab") tab_btn = &b;
+                if (b.id == "orders") ord_btn = &b;
+            }
+            bool tab_held_ok = false;
+            if (tab_btn != nullptr) {
+                lhub.on_touch_event(90, 0, tab_btn->nx * 1600.0F, tab_btn->ny * 720.0F);
+                const bool down = lhub.is_tab_held();
+                lhub.on_touch_event(90, 1, tab_btn->nx * 1600.0F, tab_btn->ny * 720.0F);
+                tab_held_ok = down && !lhub.is_tab_held();
+            }
+
+            // Quick tap with minor thumb slip (< 220 ms) still opens native Orders HUD (not radial wheel).
+            std::uint8_t ks[256]{};
+            bool tap_opens_native = false;
+            bool hold_opens_wheel = false;
+            bool f1_hud_aim_ok = false;
+            if (ord_btn != nullptr) {
+                const float ox = ord_btn->nx * 1600.0F;
+                const float oy = ord_btn->ny * 720.0F;
+                lhub.on_touch_event(91, 0, ox, oy);
+                lhub.on_touch_event(91, 2, ox + 45.0F, oy);  // quick drag before 220 ms must NOT open orders wheel
+                lhub.on_touch_event(91, 1, ox + 45.0F, oy);
+                lhub.tick_frame();
+                lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                tap_opens_native = (lhub.current_scene() == TouchScene::orders && ks[dik::k0] == 0x80U);
+                for (int f = 0; f < 5; ++f) lhub.tick_frame();
+
+                // While in Orders HUD: holding F1 button keeps DIK_F1 down and dragging steers camera look.
+                const auto ovis = lhub.visible_buttons_snapshot();
+                const TouchButtonSpec* f1_btn = nullptr;
+                const TouchButtonSpec* back_btn = nullptr;
+                for (const auto& b : ovis) {
+                    if (b.id == "orders_up") f1_btn = &b;
+                    if (b.id == "orders_back") back_btn = &b;
+                }
+                if (f1_btn != nullptr) {
+                    std::uint8_t ms[20]{};
+                    lhub.fill_dinput_mouse_state(ms, sizeof(ms));  // clear
+                    const float fx = f1_btn->nx * 1600.0F;
+                    const float fy = f1_btn->ny * 720.0F;
+                    lhub.on_touch_event(92, 0, fx, fy);
+                    lhub.on_touch_event(92, 2, fx + 40.0F, fy - 20.0F);
+                    lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    lhub.fill_dinput_mouse_state(ms, sizeof(ms));
+                    std::int32_t lx = 0, ly = 0;
+                    std::memcpy(&lx, ms + 0, 4);
+                    std::memcpy(&ly, ms + 4, 4);
+                    const bool held_and_aimed = (ks[dik::kF1] == 0x80U && lx > 0 && ly < 0);
+                    lhub.on_touch_event(92, 1, fx + 40.0F, fy - 20.0F);
+                    lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    f1_hud_aim_ok = held_and_aimed && (ks[dik::kF1] == 0x00U);
+                }
+                if (back_btn != nullptr) {
+                    lhub.on_touch_event(93, 0, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
+                    lhub.on_touch_event(93, 1, back_btn->nx * 1600.0F, back_btn->ny * 720.0F);
+                    for (int f = 0; f < 5; ++f) lhub.tick_frame();
+                }
+
+                // Holding Orders (>= 220 ms) opens the 6-wedge wheel; flicking up fires Charge (F1 -> F3).
+                lhub.on_touch_event(94, 0, ox, oy);
+                std::this_thread::sleep_for(std::chrono::milliseconds(240));
+                lhub.tick_frame();
+                lhub.on_touch_event(94, 2, ox, oy - 70.0F);
+                lhub.on_touch_event(94, 1, ox, oy - 70.0F);
+                lhub.tick_frame();
+                lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                const bool fired_f1 = (ks[dik::kF1] == 0x80U);
+                bool fired_f3 = false;
+                for (int f = 0; f < 10; ++f) {
+                    lhub.tick_frame();
+                    lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+                    if (ks[dik::kF3] == 0x80U) fired_f3 = true;
+                }
+                hold_opens_wheel = (lhub.current_scene() == TouchScene::battle && fired_f1 && fired_f3);
+            }
+
+            // (c) ScreenMenuOverlay Hold-F1 API: holds DIK_F1 continuously, steers look, and releases cleanly.
+            std::uint8_t ms2[20]{};
+            lhub.fill_dinput_mouse_state(ms2, sizeof(ms2));
+            lhub.set_screen_menu_key_hold(dik::kF1, true);
+            lhub.add_touch_look_delta(32.0F, -16.0F);
+            lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            lhub.fill_dinput_mouse_state(ms2, sizeof(ms2));
+            std::int32_t lx2 = 0, ly2 = 0;
+            std::memcpy(&lx2, ms2 + 0, 4);
+            std::memcpy(&ly2, ms2 + 4, 4);
+            const bool api_down = (ks[dik::kF1] == 0x80U && lx2 > 0 && ly2 < 0);
+            lhub.set_screen_menu_key_hold(dik::kF1, false);
+            lhub.fill_dinput_keyboard_state(ks, sizeof(ks));
+            const bool api_up = (ks[dik::kF1] == 0x00U);
+
+            expect(tab_held_ok && tap_opens_native && hold_opens_wheel && f1_hud_aim_ok && api_down && api_up,
+                   "Loyalist controls: TAB guard, tap-native/hold-wheel Orders, and Hold-F1 flag aiming work end-to-end");
+        }
     }
     if (g_failures == 0) {
         std::printf("recomp tests: PASS\n");

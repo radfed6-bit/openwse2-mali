@@ -80,4 +80,6 @@
     <string name="screen_menu_preview_canceled">Отмена — отпустите палец</string>
     <string name="screen_menu_radial_hint">Нажмите или проведите к сектору</string>
     <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
+    <string name="screen_menu_f1_flag_title">Флаг позиции (F1)</string>
+    <string name="screen_menu_f1_flag_hint">Ведите палец для наведения · Отпустите для приказа</string>
 </resources>

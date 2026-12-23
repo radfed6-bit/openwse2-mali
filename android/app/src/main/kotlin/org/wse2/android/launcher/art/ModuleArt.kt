@@ -58,7 +58,7 @@ fun decodeModuleArtIntArray(
 }
 
 fun moduleFallbackColors(moduleName: String): List<Color> {
-    val key = moduleName.ifBlank { "WSE2 Android" }
+    val key = moduleName.ifBlank { "OpenWSE2" }
     var hash = 0x811c9dc5.toInt()
     for (ch in key) {
         hash = (hash xor ch.code) * 0x01000193

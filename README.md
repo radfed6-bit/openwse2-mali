@@ -1,4 +1,4 @@
-# WSE2 Android (`radfed6-bit/openwse2-mali`)
+# OpenWSE2 (`radfed6-bit/openwse2-mali`)
 
 **Play Mount & Blade: Warband with WSE2 on your Android phone — including ARM Mali devices,
 online multiplayer, and Napoleonic Wars DLC.**
@@ -57,7 +57,7 @@ Warband was made for Windows PCs. Its only official ARM port was built for the N
 of original Warband without WSE2, so heavy mods simply crash. Traditional Windows emulators imitate
 a PC at runtime and lose significant performance.
 
-WSE2 Android takes a different approach: before you play, it **translates the game's own x86-64
+OpenWSE2 takes a different approach: before you play, it **translates the game's own x86-64
 program into ARM64 code your phone's processor runs directly**, once (either on a Windows PC in
 about 15 minutes, or directly on the phone). After that, the game runs natively on Android:
 - game logic, AI, and scripts run as translated ARM64 code;
@@ -100,7 +100,7 @@ Measured upstream on `dariusaTUFFjr/openwse2` running **World of Vasnar** (a lar
 an OPPO Reno 11 (MediaTek Dimensity 7050, Mali-G68, 12 GB RAM, 2412 × 1080) vs an HP EliteBook
 840 G3 (Intel Core i5-6300U, Intel HD 520, 8 GB RAM, 1920 × 1080):
 
-| Metric | Phone (Mali-G68, WSE2 Android) | Laptop (HD 520, Windows) |
+| Metric | Phone (Mali-G68, OpenWSE2) | Laptop (HD 520, Windows) |
 | --- | --- | --- |
 | Menus | 60 fps (cap) | — |
 | World map | ~50 fps steady | — |

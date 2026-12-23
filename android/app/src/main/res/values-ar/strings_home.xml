@@ -48,8 +48,8 @@
     <string name="dialog_warband_not_found_text">%1$s\n\nاضغط \"اختر المجلد\" وحدد مجلد Mount &amp; Blade: Warband نفسه (الذي يحتوي على Modules و Data و CommonRes).</string>
 
     <string name="dialog_update_title">يتوفر تحديث (%1$s)</string>
-    <string name="dialog_update_text">يتوفر إصدار أحدث من WSE2 Android على GitHub (المثبت حالياً: %1$s).</string>
-    <string name="dialog_update_text_with_notes">يتوفر إصدار أحدث من WSE2 Android على GitHub (المثبت حالياً: %1$s).\n\n%2$s</string>
+    <string name="dialog_update_text">يتوفر إصدار أحدث من OpenWSE2 على GitHub (المثبت حالياً: %1$s).</string>
+    <string name="dialog_update_text_with_notes">يتوفر إصدار أحدث من OpenWSE2 على GitHub (المثبت حالياً: %1$s).\n\n%2$s</string>
     <string name="dialog_update_confirm">تنزيل</string>
     <string name="dialog_update_dismiss">لاحقاً</string>
 </resources>

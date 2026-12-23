@@ -1517,13 +1517,38 @@ internal class RadialMenuWheelView(
     private val s: InGameStyle,
     private val onHoverChanged: (ScreenMenuEntry?) -> Unit,
     private val onSelectItem: (ScreenMenuEntry) -> Unit,
-    private val onCollapse: () -> Unit
+    private val onCollapse: () -> Unit,
+    private val onF1HoldStart: () -> Unit = {},
+    private val onF1HoldEnd: () -> Unit = {},
+    private val onF1DragLook: (Float, Float) -> Unit = { _, _ -> }
 ) : View(context) {
 
+    private val holdHandler = Handler(Looper.getMainLooper())
     private var allItems: List<ScreenMenuEntry> = emptyList()
     private var currentPage: Int = 0
     private var hoveredIndex: Int = -1  // >=0 wedge on current page, -2 center hub, -1 none
     private var lastTouchDownInCenter: Boolean = false
+    private var f1HoldActive: Boolean = false
+    private var f1PendingIdx: Int = -1
+    private var f1LastRawX: Float = 0f
+    private var f1LastRawY: Float = 0f
+    private val f1HoldRunnable = Runnable {
+        val items = visiblePageItems()
+        val item = items.getOrNull(f1PendingIdx)
+        if (item != null && item.dik == ScreenMenuOverlay.DIK_F1 && hoveredIndex == f1PendingIdx) {
+            f1HoldActive = true
+            onF1HoldStart()
+        }
+    }
+
+    fun cancelF1Hold() {
+        holdHandler.removeCallbacks(f1HoldRunnable)
+        f1PendingIdx = -1
+        if (f1HoldActive) {
+            f1HoldActive = false
+            onF1HoldEnd()
+        }
+    }
 
     private val bgFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -1716,15 +1741,37 @@ internal class RadialMenuWheelView(
                 if (dist > outerR * 1.06f) return false  // Let outside taps reach game camera
                 val idx = resolveIndex()
                 lastTouchDownInCenter = (idx == -2)
+                f1LastRawX = event.rawX
+                f1LastRawY = event.rawY
+                holdHandler.removeCallbacks(f1HoldRunnable)
+                f1PendingIdx = -1
                 if (hoveredIndex != idx) {
                     hoveredIndex = idx
                     onHoverChanged(items.getOrNull(idx))
                     invalidate()
                 }
+                if (idx >= 0 && items[idx].dik == ScreenMenuOverlay.DIK_F1) {
+                    f1PendingIdx = idx
+                    holdHandler.postDelayed(f1HoldRunnable, ScreenMenuOverlay.F1_RADIAL_HOLD_DELAY_MS)
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (f1HoldActive) {
+                    val ddx = event.rawX - f1LastRawX
+                    val ddy = event.rawY - f1LastRawY
+                    f1LastRawX = event.rawX
+                    f1LastRawY = event.rawY
+                    onF1DragLook(ddx, ddy)
+                    return true
+                }
+                f1LastRawX = event.rawX
+                f1LastRawY = event.rawY
                 val idx = resolveIndex()
+                if (idx != f1PendingIdx) {
+                    holdHandler.removeCallbacks(f1HoldRunnable)
+                    f1PendingIdx = -1
+                }
                 if (hoveredIndex != idx) {
                     hoveredIndex = idx
                     onHoverChanged(items.getOrNull(idx))
@@ -1733,6 +1780,17 @@ internal class RadialMenuWheelView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                holdHandler.removeCallbacks(f1HoldRunnable)
+                f1PendingIdx = -1
+                if (f1HoldActive) {
+                    f1HoldActive = false
+                    hoveredIndex = -1
+                    lastTouchDownInCenter = false
+                    onHoverChanged(null)
+                    invalidate()
+                    onF1HoldEnd()
+                    return true
+                }
                 val idx = hoveredIndex
                 hoveredIndex = -1
                 onHoverChanged(null)
@@ -1751,6 +1809,7 @@ internal class RadialMenuWheelView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                cancelF1Hold()
                 hoveredIndex = -1
                 lastTouchDownInCenter = false
                 onHoverChanged(null)
@@ -1773,9 +1832,21 @@ internal class ScreenMenuOverlay(
     private val activity: Activity,
     private val parent: FrameLayout,
     private val onTriggerKey: (Int) -> Unit,
-    private val onExpandedChanged: (Boolean) -> Unit
+    private val onExpandedChanged: (Boolean) -> Unit,
+    private val onHoldKey: (Int, Boolean) -> Unit = { _, _ -> },
+    private val onDragLook: (Float, Float) -> Unit = { _, _ -> }
 ) {
+    companion object {
+        internal const val DIK_F1 = 0x3B
+        internal const val F1_HOLD_DELAY_MS = 230L
+        internal const val F1_RADIAL_HOLD_DELAY_MS = 260L
+    }
+
     private val s = InGameStyle(activity)
+    private val f1HoldHandler = Handler(Looper.getMainLooper())
+    private var activeF1HoldRunnable: Runnable? = null
+    private var f1HoldActive: Boolean = false
+    private var pendingItemsRebuild: Boolean = false
     private var mode: Int = MenuSelectionMode.PANEL
     private var suppressedByModal: Boolean = false
     private var userCollapsed: Boolean = false
@@ -1836,8 +1907,43 @@ internal class ScreenMenuOverlay(
     fun setSuppressedByModal(suppressed: Boolean) {
         if (suppressedByModal != suppressed) {
             suppressedByModal = suppressed
+            if (suppressed) {
+                cancelActiveF1Hold()
+            }
             refreshVisibility()
         }
+    }
+
+    private fun beginF1FlagHold() {
+        if (f1HoldActive || suppressedByModal) return
+        f1HoldActive = true
+        onHoldKey(DIK_F1, true)
+        // Visually hide panel/wheel without setting GONE or removing child views so Android
+        // keeps delivering ACTION_MOVE / ACTION_UP to the pressed F1 row/wedge while aiming.
+        panelCard?.alpha = 0f
+        radialBox?.alpha = 0f
+        updatePreviewBanner()
+    }
+
+    private fun endF1FlagHold() {
+        if (!f1HoldActive) return
+        f1HoldActive = false
+        onHoldKey(DIK_F1, false)
+        panelCard?.alpha = 1f
+        radialBox?.alpha = 1f
+        if (pendingItemsRebuild) {
+            pendingItemsRebuild = false
+            rebuildActiveContent()
+        }
+        updatePreviewBanner()
+        refreshVisibility()
+    }
+
+    private fun cancelActiveF1Hold() {
+        activeF1HoldRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+        activeF1HoldRunnable = null
+        radialWheel?.cancelF1Hold()
+        endF1FlagHold()
     }
 
     fun applyStateJson(jsonStr: String) {
@@ -1886,7 +1992,11 @@ internal class ScreenMenuOverlay(
             currentPreview = nextPreview
             if (itemsChanged) {
                 lastItemsSignature = nextSig
-                rebuildActiveContent()
+                if (f1HoldActive) {
+                    pendingItemsRebuild = true
+                } else {
+                    rebuildActiveContent()
+                }
             }
             updatePreviewBanner()
             refreshVisibility()
@@ -1895,6 +2005,7 @@ internal class ScreenMenuOverlay(
     }
 
     fun destroy() {
+        cancelActiveF1Hold()
         reportExpanded(false)
         parent.removeView(host)
     }
@@ -2087,7 +2198,10 @@ internal class ScreenMenuOverlay(
             onCollapse = {
                 userCollapsed = true
                 refreshVisibility()
-            }
+            },
+            onF1HoldStart = { beginF1FlagHold() },
+            onF1HoldEnd = { endF1FlagHold() },
+            onF1DragLook = { dx, dy -> onDragLook(dx, dy) }
         )
         rBox.addView(rBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = s.dp(6)
@@ -2142,6 +2256,7 @@ internal class ScreenMenuOverlay(
         val box = panelListBox
         if (box != null) {
             box.removeAllViews()
+            val touchSlopPx = s.dp(14).toFloat()
             items.forEachIndexed { idx, entry ->
                 val idleBg = s.rounded(s.bgSurface, 10, s.border, 1)
                 val pressBg = s.rounded(s.bgGoldTint, 10, s.gold, 1)
@@ -2152,15 +2267,100 @@ internal class ScreenMenuOverlay(
                     background = idleBg
                     setPadding(s.dp(10), s.dp(7), s.dp(10), s.dp(7))
                     isClickable = true
-                    setOnTouchListener { v, ev ->
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> v.background = pressBg
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.background = idleBg
+                    if (entry.dik == DIK_F1) {
+                        // F1 supports both quick tap (open movement orders / hold here) and
+                        // press-and-hold (>= 230 ms) to summon Warband's distant yellow flag
+                        // and steer the camera smoothly by dragging before releasing.
+                        var downRawX = 0f
+                        var downRawY = 0f
+                        var lastRawX = 0f
+                        var lastRawY = 0f
+                        var movedTooFar = false
+                        var holdStarted = false
+                        var holdRunnable: Runnable? = null
+                        setOnTouchListener { v, ev ->
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    v.background = pressBg
+                                    downRawX = ev.rawX
+                                    downRawY = ev.rawY
+                                    lastRawX = ev.rawX
+                                    lastRawY = ev.rawY
+                                    movedTooFar = false
+                                    holdStarted = false
+                                    holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                                    val r = Runnable {
+                                        if (!movedTooFar && !suppressedByModal) {
+                                            holdStarted = true
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                            beginF1FlagHold()
+                                        }
+                                    }
+                                    holdRunnable = r
+                                    activeF1HoldRunnable = r
+                                    f1HoldHandler.postDelayed(r, F1_HOLD_DELAY_MS)
+                                    true
+                                }
+                                MotionEvent.ACTION_MOVE -> {
+                                    if (holdStarted) {
+                                        val ddx = ev.rawX - lastRawX
+                                        val ddy = ev.rawY - lastRawY
+                                        lastRawX = ev.rawX
+                                        lastRawY = ev.rawY
+                                        onDragLook(ddx, ddy)
+                                        true
+                                    } else {
+                                        val dist = hypot((ev.rawX - downRawX).toDouble(), (ev.rawY - downRawY).toDouble()).toFloat()
+                                        if (!movedTooFar && dist > touchSlopPx) {
+                                            movedTooFar = true
+                                            holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                                            if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
+                                            v.background = idleBg
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    }
+                                }
+                                MotionEvent.ACTION_UP -> {
+                                    holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                                    if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
+                                    v.background = idleBg
+                                    if (holdStarted) {
+                                        holdStarted = false
+                                        endF1FlagHold()
+                                    } else if (!movedTooFar) {
+                                        onTriggerKey(entry.dik)
+                                    }
+                                    true
+                                }
+                                MotionEvent.ACTION_CANCEL -> {
+                                    holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                                    if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
+                                    v.background = idleBg
+                                    if (holdStarted) {
+                                        holdStarted = false
+                                        endF1FlagHold()
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
                         }
-                        false
-                    }
-                    setOnClickListener {
-                        onTriggerKey(entry.dik)
+                        setOnClickListener {
+                            onTriggerKey(entry.dik)
+                        }
+                    } else {
+                        setOnTouchListener { v, ev ->
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> v.background = pressBg
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.background = idleBg
+                            }
+                            false
+                        }
+                        setOnClickListener {
+                            onTriggerKey(entry.dik)
+                        }
                     }
                 }
                 val badgeTv = TextView(activity).apply {
@@ -2202,6 +2402,16 @@ internal class ScreenMenuOverlay(
 
     private fun updatePreviewBanner() {
         val b = previewBanner ?: return
+        if (!suppressedByModal && f1HoldActive) {
+            previewBadgeTv?.text = "F1"
+            previewLabelTv?.text = activity.getString(R.string.screen_menu_f1_flag_title)
+            previewCounterTv?.text = ""
+            b.background = s.rounded(0xF0151820.toInt(), 14, s.gold, 2)
+            previewHintTv?.text = activity.getString(R.string.screen_menu_f1_flag_hint)
+            previewHintTv?.setTextColor(s.goldText)
+            b.visibility = View.VISIBLE
+            return
+        }
         val p = currentPreview
         val show = !suppressedByModal && mode == MenuSelectionMode.PREVIEW && p.active && p.total > 0
         if (!show) {
@@ -2224,6 +2434,11 @@ internal class ScreenMenuOverlay(
     }
 
     private fun refreshVisibility() {
+        if (f1HoldActive && !suppressedByModal) {
+            updatePreviewBanner()
+            reportExpanded(true)
+            return
+        }
         val hasItems = !suppressedByModal && currentItems.isNotEmpty()
         val showPanel = hasItems && mode == MenuSelectionMode.PANEL && !userCollapsed
         val showRadial = hasItems && mode == MenuSelectionMode.RADIAL && !userCollapsed

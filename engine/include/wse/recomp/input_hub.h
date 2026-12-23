@@ -737,6 +737,10 @@ public:
                 set_key_locked(macro_active_dik_, false);
                 macro_active_dik_ = 0U;
             }
+            if (menu_held_dik_ != 0U) {
+                set_key_locked(menu_held_dik_, false);
+                menu_held_dik_ = 0U;
+            }
             macro_keys_.clear();
             macro_hold_frames_ = 0;
             macro_gap_frames_ = 0;
@@ -1578,6 +1582,47 @@ public:
             }
         }
         trigger_screen_menu_tap_locked(dik_code, match);
+    }
+
+    // Holds or releases a DirectInput key continuously from Android's ScreenMenuOverlay
+    // (e.g. holding `F1` to summon and aim Warband's distant "Hold This Position" yellow flag).
+    void set_screen_menu_key_hold(std::uint8_t dik_code, bool down) {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (down) {
+            if (dik_code == 0U) return;
+            if (menu_held_dik_ != 0U && menu_held_dik_ != dik_code) {
+                set_key_locked(menu_held_dik_, false);
+            }
+            if (macro_active_dik_ == dik_code) {
+                macro_active_dik_ = 0U;
+                macro_hold_frames_ = 0;
+                macro_gap_frames_ = 0;
+            }
+            menu_held_dik_ = dik_code;
+            set_key_locked(dik_code, true);
+        } else {
+            const std::uint8_t release_dik = (dik_code != 0U) ? dik_code : menu_held_dik_;
+            if (release_dik != 0U) {
+                set_key_locked(release_dik, false);
+                if (menu_held_dik_ == release_dik) {
+                    menu_held_dik_ = 0U;
+                }
+            }
+        }
+    }
+
+    // Adds relative camera look deltas while an Android overlay gesture is steering the battle
+    // camera (e.g. aiming Warband's yellow flag while holding `F1` inside `ScreenMenuOverlay`).
+    void add_touch_look_delta(float dx_px, float dy_px) {
+        const std::lock_guard<std::mutex> lock(m_);
+        if (scene_ != TouchScene::battle && scene_ != TouchScene::orders) return;
+        const float sens = 0.85F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
+        add_mouse_delta_float_locked(dx_px * sens, dy_px * sens);
+    }
+
+    [[nodiscard]] bool is_tab_held() const {
+        const std::lock_guard<std::mutex> lock(m_);
+        return keys_[dik::kTab] != 0U;
     }
 
     [[nodiscard]] std::uint64_t screen_menu_version() const noexcept {
@@ -2979,6 +3024,7 @@ private:
                 const float dy = y_px - by;
                 if (dx * dx + dy * dy <= (br * 1.15F) * (br * 1.15F)) {
                     t.button_index = static_cast<int>(i);
+                    t.down_ms = now_ms_locked();
                     b.pressed = true;
                     if (b.action == OverlayActionKind::orders_radial ||
                         b.action == OverlayActionKind::weapon_radial) {
@@ -3190,7 +3236,13 @@ private:
                     const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
                     const float ascale = aspect_button_scale(uw, uh);
                     const float open_r = std::max(36.0F, short_side * 0.048F * ascale);
-                    if (!radial_open_ && (dist >= open_r || (now_ms_locked() - radial_down_ms_) >= 220U)) {
+                    const bool hold_elapsed = (now_ms_locked() - radial_down_ms_) >= 220U;
+                    // Orders wheel opens strictly on hold (>= 220 ms) so quick single taps always
+                    // open Warband's full native orders menu cleanly without accidental flick misfires.
+                    const bool can_open = (radial_mode_ == RadialMode::orders)
+                                              ? hold_elapsed
+                                              : (dist >= open_r || hold_elapsed);
+                    if (!radial_open_ && can_open) {
                         radial_open_ = true;
                     }
                     if (radial_open_) {
@@ -3210,11 +3262,22 @@ private:
                 add_mouse_delta_float_locked(dx * sens, dy * sens);
                 return;
             }
-            // Holding Shield (Defend / RMB in battle) and holding Zoom are both smoothly aimable!
+            // Holding Shield (Defend / RMB in battle), Zoom, or F1 (Warband's distant "Hold This
+            // Position" yellow flag placement) are all smoothly aimable while held.
             if ((b.action == OverlayActionKind::mouse_button && b.mouse_btn == 1U && scene_ == TouchScene::battle) ||
                 b.action == OverlayActionKind::zoom_hold) {
                 const float sens = 0.72F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
                 add_mouse_delta_float_locked(dx * sens, dy * sens);
+            } else if (b.action == OverlayActionKind::key_hold && b.dik_code == dik::kF1 &&
+                       (scene_ == TouchScene::battle || scene_ == TouchScene::orders)) {
+                const float total_dx = x_px - t->start_x;
+                const float total_dy = y_px - t->start_y;
+                if (t->dragged || (now_ms_locked() - t->down_ms) >= 180U ||
+                    (total_dx * total_dx + total_dy * total_dy) > 100.0F) {
+                    t->dragged = true;
+                    const float sens = 0.78F * cfg_.look_sensitivity * (zoom_active_ ? cfg_.aim_sensitivity : 1.0F);
+                    add_mouse_delta_float_locked(dx * sens, dy * sens);
+                }
             }
             return;
         }
@@ -3681,6 +3744,10 @@ private:
             if (macro_active_dik_ != 0U) {
                 set_key_locked(macro_active_dik_, false);
                 macro_active_dik_ = 0U;
+            }
+            if (menu_held_dik_ != 0U) {
+                set_key_locked(menu_held_dik_, false);
+                menu_held_dik_ = 0U;
             }
             macro_keys_.clear();
             macro_hold_frames_ = 0;
@@ -4186,10 +4253,12 @@ private:
 
         if (mode == RadialMode::orders) {
             if (!opened) {
-                // Quick tap opens the manual Orders sub-pad for full F1/F2/F3 navigation.
+                // Single tap: open Warband's full native orders menu + ScreenMenuOverlay + F1..F6 /
+                // 1..9,0 tactical pad (identical to `OverlayActionKind::orders_open`).
                 const TouchScene prev = scene_;
                 scene_ = TouchScene::orders;
                 on_scene_changed_locked(prev, scene_);
+                enqueue_key_macro_locked(dik::k0);
                 return;
             }
             if (is_napoleonic_wars_) {
@@ -4694,7 +4763,7 @@ private:
         // Battle controls — minimalistic ergonomic 20:9 layout:
         // Core right arc + top-left strip + holdable TAB Battle Map.
         // Secondary gear/combat actions fold into `switch_weapon`'s radial; `orders` opens Warband's
-        // full native orders menu + tactical division/F-key pad (never a stripped-down 6-wedge wheel);
+        // full native orders menu on single tap and the 6-wedge quick-orders wheel on hold (>= 220 ms);
         // auto-detected mod buttons (strictly gated by controls.dat) fold behind `mod_menu`.
         add({"attack", "Attack", TouchScene::battle, Icon::sword, OverlayActionKind::slide_attack, 0, 0, false, false, 0.905F, 0.71F, 0.165F});
         add({"defend", "Defend", TouchScene::battle, Icon::shield, OverlayActionKind::mouse_button, 0, 1, false, false, 0.785F, 0.74F, 0.130F});
@@ -4710,7 +4779,7 @@ private:
         // so `key_hold` ensures every tap emits a fresh rising edge without latching out of sync.
         add({"crouch", "Crouch", TouchScene::battle, Icon::crouch, OverlayActionKind::key_hold, dik::kZ, 0, false, false, 0.065F, 0.44F, 0.098F});
         add({"camera", "Camera", TouchScene::battle, Icon::eye_cam, OverlayActionKind::key_hold, dik::kR, 0, false, false, 0.112F, 0.095F, 0.090F});
-        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_open, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
+        add({"orders", "Orders", TouchScene::battle, Icon::banner_orders, OverlayActionKind::orders_radial, 0, 0, false, false, 0.179F, 0.155F, 0.095F});
         add({"mod_menu", "Mods", TouchScene::battle, Icon::star, OverlayActionKind::mod_menu_toggle, 0, 0, false, false, 0.246F, 0.095F, 0.090F});
         add({"orders_more", "More", TouchScene::battle, Icon::orders_more, OverlayActionKind::key_hold, dik::kF2, 0, false, false, 0.325F, 0.095F, 0.088F, false});
         // Holdable TAB button to view the Battle Map / retreat overview.
@@ -4914,6 +4983,7 @@ private:
     float radial_cursor_dy_ = 0.0F;
     std::deque<std::uint8_t> macro_keys_;
     std::uint8_t macro_active_dik_ = 0U;
+    std::uint8_t menu_held_dik_ = 0U;
     int macro_hold_frames_ = 0;
     int macro_gap_frames_ = 0;
     std::deque<std::uint32_t> pending_text_cps_;

@@ -1,10 +1,16 @@
 package org.wse2.android
 
 import android.app.Activity
+import android.os.Looper
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
@@ -201,6 +208,72 @@ class InGameKeyboardOverlayTest {
         )
         assertEquals(true, expandedStates.lastOrNull())
 
+        overlay.destroy()
+    }
+
+    @Test
+    fun screenMenuOverlay_holdF1RowEntersFlagAimModeAndReleasesOnUp() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+
+        val triggeredKeys = mutableListOf<Int>()
+        val holdEvents = mutableListOf<Pair<Int, Boolean>>()
+        val lookDeltas = mutableListOf<Pair<Float, Float>>()
+        val overlay = ScreenMenuOverlay(
+            activity = activity,
+            parent = root,
+            onTriggerKey = { triggeredKeys.add(it) },
+            onExpandedChanged = {},
+            onHoldKey = { dik, down -> holdEvents.add(dik to down) },
+            onDragLook = { dx, dy -> lookDeltas.add(dx to dy) }
+        )
+
+        overlay.applyStateJson(
+            """{"v":5,"mode":1,"cursor":false,"items":[{"dik":59,"badge":"F1","label":"Movement Orders","ord":true}]}"""
+        )
+
+        // Locate the first item row inside the Panel ScrollView.
+        fun findFirstRow(v: ViewGroup): android.view.View? {
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i)
+                if (c is ScrollView && c.childCount > 0) {
+                    val list = c.getChildAt(0) as? LinearLayout
+                    if (list != null && list.childCount > 0) return list.getChildAt(0)
+                }
+                if (c is ViewGroup) {
+                    findFirstRow(c)?.let { return it }
+                }
+            }
+            return null
+        }
+
+        val f1Row = findFirstRow(root)
+        assertNotNull(f1Row)
+
+        val down = MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, 50f, 50f, 0)
+        assertTrue(f1Row!!.dispatchTouchEvent(down))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(260L))
+
+        assertEquals(listOf(0x3B to true), holdEvents)
+
+        // Simulate Warband closing its native order menu while F1 is held; overlay must stay alive.
+        overlay.applyStateJson("""{"v":6,"mode":1,"cursor":false,"items":[]}""")
+
+        val move = MotionEvent.obtain(100L, 370L, MotionEvent.ACTION_MOVE, 90f, 30f, 0)
+        assertTrue(f1Row.dispatchTouchEvent(move))
+        assertEquals(1, lookDeltas.size)
+        assertEquals(40f, lookDeltas[0].first, 0.01f)
+        assertEquals(-20f, lookDeltas[0].second, 0.01f)
+
+        val up = MotionEvent.obtain(100L, 410L, MotionEvent.ACTION_UP, 90f, 30f, 0)
+        assertTrue(f1Row.dispatchTouchEvent(up))
+        assertEquals(listOf(0x3B to true, 0x3B to false), holdEvents)
+        assertTrue("Hold-F1 must not emit an extra tap click on release", triggeredKeys.isEmpty())
+
+        down.recycle()
+        move.recycle()
+        up.recycle()
         overlay.destroy()
     }
 }

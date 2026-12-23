@@ -546,6 +546,7 @@ void scan_guest_widget_for_menu_items(std::uint64_t widget_ptr,
                                       std::uint8_t fallback_dik,
                                       std::string_view fallback_badge,
                                       std::vector<wse::recomp::shim::ScreenMenuItem>& out,
+                                      std::uint32_t* scoreboard_mask = nullptr,
                                       int depth = 0) noexcept {
     if (depth > 2 || out.size() >= 64U || !looks_like_guest_ptr(widget_ptr)) return;
     if (text_off < 0x180U || text_off > 0x220U) text_off = 0x1e0U;
@@ -579,7 +580,7 @@ void scan_guest_widget_for_menu_items(std::uint64_t widget_ptr,
                         for (std::size_t i = 0U; i < count; ++i) {
                             scan_guest_widget_for_menu_items(children[i], height_ratio, text_off, base_vt,
                                                              scroll_vt, from_native_order, from_read_only_pres,
-                                                             0U, {}, out, depth + 1);
+                                                             0U, {}, out, scoreboard_mask, depth + 1);
                         }
                     }
                 }
@@ -591,6 +592,9 @@ void scan_guest_widget_for_menu_items(std::uint64_t widget_ptr,
     std::string text;
     if (!read_guest_rgl_string(widget_ptr + text_off, wbuf + text_off, text) || text.empty()) {
         return;
+    }
+    if (scoreboard_mask != nullptr) {
+        *scoreboard_mask |= wse::recomp::shim::scoreboard_marker_bits(text);
     }
 
     float abs_pos[2]{0.0F, 0.0F};
@@ -644,9 +648,17 @@ void scan_guest_presentation_container(std::uint64_t pc_addr,
     std::uint64_t overlays[128]{};
     if (!read_guest(ov_begin, overlays, count * 8U)) return;
     const bool read_only = (pc_flags & 1U) != 0U;
-    for (std::size_t i = 0U; i < count && out.size() < 64U; ++i) {
+    std::vector<wse::recomp::shim::ScreenMenuItem> pres_items;
+    std::uint32_t sb_mask = 0U;
+    for (std::size_t i = 0U; i < count && pres_items.size() < 64U; ++i) {
         scan_guest_widget_for_menu_items(overlays[i], height_ratio, text_off, base_vt, scroll_vt,
-                                         false, read_only, 0U, {}, out, 0);
+                                         false, read_only, 0U, {}, pres_items, &sb_mask, 0);
+    }
+    if (!wse::recomp::shim::is_scoreboard_marker_mask(sb_mask)) {
+        for (auto& item : pres_items) {
+            if (out.size() >= 64U) break;
+            out.push_back(std::move(item));
+        }
     }
 }
 
@@ -697,22 +709,25 @@ void poll_guest_screen_menus(const std::uint8_t* gs_bytes,
                     for (int i = 0; i < 8; ++i) {
                         scan_guest_widget_for_menu_items(
                             order_block[1 + i], height_ratio, text_off, base_vt, scroll_vt,
-                            true, true, wse::recomp::shim::menu_dik::fn_to_dik(i + 1), kFnBadges[i], items, 0);
+                            true, true, wse::recomp::shim::menu_dik::fn_to_dik(i + 1), kFnBadges[i], items, nullptr, 0);
                     }
                 }
             }
             // 2. Active in-battle presentations (`m_presentationContainers` +0x70):
             //    NW custom order menu (`prsnt_new_order_stuff`), multiplayer polls, custom server `B` menus, etc.
-            std::uint64_t pvec[2]{0U, 0U};
-            if (read_guest(tac_ptr + 0x70U, pvec, sizeof(pvec)) && looks_like_guest_ptr(pvec[0])) {
-                const std::uint64_t b = pvec[0] & 0x00FFFFFFFFFFFFFFULL;
-                const std::uint64_t e = pvec[1] & 0x00FFFFFFFFFFFFFFULL;
-                if (e > b && ((e - b) % 8U) == 0U && (e - b) <= 64U * 8U) {
-                    const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>((e - b) / 8U), 16U);
-                    std::uint64_t pcs[16]{};
-                    if (read_guest(pvec[0], pcs, count * 8U)) {
-                        for (std::size_t i = 0U; i < count && items.size() < 64U; ++i) {
-                            scan_guest_presentation_container(pcs[i], height_ratio, text_off, base_vt, scroll_vt, items);
+            //    Skip while `TAB` is held so the multiplayer scoreboard never triggers `ScreenMenuOverlay`.
+            if (!hub.is_tab_held()) {
+                std::uint64_t pvec[2]{0U, 0U};
+                if (read_guest(tac_ptr + 0x70U, pvec, sizeof(pvec)) && looks_like_guest_ptr(pvec[0])) {
+                    const std::uint64_t b = pvec[0] & 0x00FFFFFFFFFFFFFFULL;
+                    const std::uint64_t e = pvec[1] & 0x00FFFFFFFFFFFFFFULL;
+                    if (e > b && ((e - b) % 8U) == 0U && (e - b) <= 64U * 8U) {
+                        const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>((e - b) / 8U), 16U);
+                        std::uint64_t pcs[16]{};
+                        if (read_guest(pvec[0], pcs, count * 8U)) {
+                            for (std::size_t i = 0U; i < count && items.size() < 64U; ++i) {
+                                scan_guest_presentation_container(pcs[i], height_ratio, text_off, base_vt, scroll_vt, items);
+                            }
                         }
                     }
                 }
@@ -3172,4 +3187,17 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
         wse::recomp::shim::RecompInputHub::shared().trigger_screen_menu_key(
             static_cast<std::uint8_t>(dik_code));
     }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeHoldScreenMenuKey(
+    JNIEnv*, jclass, jint dik_code, jboolean down) {
+    if (dik_code >= 0 && dik_code < 256) {
+        wse::recomp::shim::RecompInputHub::shared().set_screen_menu_key_hold(
+            static_cast<std::uint8_t>(dik_code), down == JNI_TRUE);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_nativeAddTouchLookDelta(
+    JNIEnv*, jclass, jfloat dx_px, jfloat dy_px) {
+    wse::recomp::shim::RecompInputHub::shared().add_touch_look_delta(dx_px, dy_px);
 }

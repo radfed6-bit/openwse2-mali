@@ -287,6 +287,17 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 if (R4Native.loadError == null) {
                     R4Native.nativeSetNativeMenuOverlayExpanded(expanded)
                 }
+            },
+            onHoldKey = { dik, down ->
+                if (R4Native.loadError == null) {
+                    R4Native.nativeHoldScreenMenuKey(dik, down)
+                    if (hapticsEnabled) triggerHapticPulse(if (down) 20 else 14, if (down) 90 else 70)
+                }
+            },
+            onDragLook = { dx, dy ->
+                if (R4Native.loadError == null) {
+                    R4Native.nativeAddTouchLookDelta(dx, dy)
+                }
             }
         ).also { it.setMode(menuSelectionMode) }
 

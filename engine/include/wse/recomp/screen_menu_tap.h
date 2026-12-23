@@ -503,10 +503,17 @@ inline bool parse_leading_hotkey(std::string_view raw_line, ParsedHotkey& out) {
         } else if (const std::size_t dlen = match_utf8_dash(rest, 0U); dlen > 0U) {
             rest.remove_prefix(dlen);
         }
-        // Allow even standalone "[1]" / "[F1]" if short, or bracketed key + label.
-        if (!rest.empty() && !has_valid_option_label(rest, ']')) return false;
+        rest = trim(rest);
+        if (rest.empty()) {
+            // Reject standalone parenthesized/bracketed digits like "( 0 )", "(2)", "[1]" used by
+            // multiplayer scoreboards (e.g. NW `prsnt_multiplayer_stats_chart` team score badges).
+            // Only allow standalone square-bracketed multi-char function/named keys like "[F1]".
+            if (expected_close != ']' || cand.badge.size() < 2U) return false;
+        } else if (!has_valid_option_label(rest, ']')) {
+            return false;
+        }
         out = cand;
-        out.label = std::string(trim(rest));
+        out.label = std::string(rest);
         out.consumed_end = p;
         return true;
     }
@@ -837,6 +844,55 @@ inline void resolve_screen_menu_overlaps(std::vector<ScreenMenuItem>& items) noe
             }
         }
     }
+}
+
+// Bitmask of recognized multiplayer scoreboard column/header labels (English & Russian) so
+// `prsnt_multiplayer_stats_chart` / `prsnt_multiplayer_stats_chart_deathmatch` never pop up
+// `ScreenMenuOverlay` even when players have numeric/bracketed regiment tags like "[1] Guards".
+[[nodiscard]] inline std::uint32_t scoreboard_marker_bits(std::string_view raw_text) noexcept {
+    if (raw_text.empty() || raw_text.size() > 160U) return 0U;
+    const std::string utf8 = normalize_warband_utf8(raw_text);
+    const std::string_view s = screen_menu_detail::trim(screen_menu_detail::strip_warband_prefix_tags(utf8));
+    if (s.empty()) return 0U;
+
+    auto eq_ci = [](std::string_view a, std::string_view b) noexcept {
+        return a.size() == b.size() && screen_menu_detail::starts_with_ci(a, b);
+    };
+
+    std::uint32_t bits = 0U;
+    if (eq_ci(s, "Kills") || s == "\xD0\xA3\xD0\xB1\xD0\xB8\xD0\xB9\xD1\x81\xD1\x82\xD0\xB2\xD0\xB0" ||
+        s == "\xD0\xA3\xD0\xB1\xD0\xB8\xD0\xB9\xD1\x81\xD1\x82\xD0\xB2") {
+        bits |= 1U << 0;
+    }
+    if (eq_ci(s, "Deaths") || s == "\xD0\xA1\xD0\xBC\xD0\xB5\xD1\x80\xD1\x82\xD0\xB8" ||
+        s == "\xD0\xA1\xD0\xBC\xD0\xB5\xD1\x80\xD1\x82\xD0\xB5\xD0\xB9") {
+        bits |= 1U << 1;
+    }
+    if (eq_ci(s, "Ping") || s == "\xD0\x9F\xD0\xB8\xD0\xBD\xD0\xB3") {
+        bits |= 1U << 2;
+    }
+    if (eq_ci(s, "Player Name") ||
+        s == "\xD0\x98\xD0\xBC\xD1\x8F \xD0\xB8\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA\xD0\xB0" ||
+        s == "\xD0\x98\xD0\xB3\xD1\x80\xD0\xBE\xD0\xBA") {
+        bits |= 1U << 3;
+    }
+    if (eq_ci(s, "Spectators") ||
+        s == "\xD0\x9D\xD0\xB0\xD0\xB1\xD0\xBB\xD1\x8E\xD0\xB4\xD0\xB0\xD1\x82\xD0\xB5\xD0\xBB\xD0\xB8" ||
+        s == "\xD0\x97\xD1\x80\xD0\xB8\xD1\x82\xD0\xB5\xD0\xBB\xD0\xB8") {
+        bits |= 1U << 4;
+    }
+    if (eq_ci(s, "Score") || screen_menu_detail::starts_with_ci(s, "Score:") ||
+        s == "\xD0\xA1\xD1\x87\xD0\xB5\xD1\x82" || s == "\xD0\xA1\xD1\x87\xD1\x91\xD1\x82" ||
+        s == "\xD0\x9E\xD1\x87\xD0\xBA\xD0\xB8") {
+        bits |= 1U << 5;
+    }
+    return bits;
+}
+
+[[nodiscard]] inline bool is_scoreboard_marker_mask(std::uint32_t mask) noexcept {
+    // >= 2 distinct scoreboard headers (e.g. Kills + Deaths + Ping + Player Name) uniquely identify
+    // a multiplayer scoreboard presentation without ever colliding with B-menus or battle orders.
+    return (mask & (mask - 1U)) != 0U;
 }
 
 [[nodiscard]] inline bool is_function_key_dik(std::uint8_t dik) noexcept {

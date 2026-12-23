@@ -81,4 +81,6 @@
     <string name="screen_menu_preview_canceled">Canceled — release finger</string>
     <string name="screen_menu_radial_hint">Tap or drag to a sector</string>
     <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
+    <string name="screen_menu_f1_flag_title">Hold Position Flag</string>
+    <string name="screen_menu_f1_flag_hint">Drag to aim flag · Release to place</string>
 </resources>
