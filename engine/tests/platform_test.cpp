@@ -5524,7 +5524,39 @@ void test_mali_support_and_low_memory() {
                    summary.find("mali:") != std::string::npos &&
                    summary.find("low-RAM profile") != std::string::npos,
                "Mali: D3d9DriverReport surfaces Mali profile and low-RAM mode in summary");
+        expect(std::string_view(vulkan_backend_last_stage()) == "init:done",
+               "Vulkan: vulkan_backend_last_stage() reaches init:done after backend init");
         backend.trim_memory();
+    }
+
+    // 5. Non-Mali (Adreno 710) system driver: no custom VkAllocationCallbacks, stays out of low-RAM mode when unrequested.
+    {
+        auto loader = std::make_shared<VulkanDriverLoader>();
+        VulkanMockConfig mcfg{};
+        mcfg.mode = DriverMode::system;
+        mcfg.device_name = "Adreno (TM) 710";
+        mcfg.vendor_id = 0x5143U;
+        mcfg.device_id = 0x07100000U;
+        mcfg.driver_version = (0U << 22U) | (615U << 12U) | 100U;
+        mcfg.texture_compression_bc = true;
+        mcfg.direct_icd = false;
+        VulkanDriverProbeResult probe{};
+        expect(loader->load_mock_icd(mcfg) && loader->probe_and_create_device(probe) &&
+                   !probe.is_mali && probe.mali_arch == MaliArchitecture::none && probe.texture_compression_bc,
+               "Adreno: VulkanDriverLoader probe reports non-Mali Adreno 710 with BC support");
+        expect(vulkan_driver_host_bytes().total == 0,
+               "Vulkan: custom VkAllocationCallbacks disabled (vulkan_driver_host_bytes reports 0)");
+
+        VulkanD3d9Config vcfg{};
+        vcfg.low_memory_mode = false;
+        VulkanD3d9Backend backend(loader, vcfg);
+        std::string err;
+        expect(backend.init(2436U, 1080U, 21U, 75U, &err),
+               "Adreno: VulkanD3d9Backend init succeeds on Adreno 710 mock");
+        const auto& rep = backend.report();
+        expect(!rep.is_mali && !rep.low_memory_mode && rep.texture_compression_bc &&
+                   std::string_view(vulkan_backend_last_stage()) == "init:done",
+               "Adreno: non-Mali backend stays out of low-RAM mode when unrequested and reports init:done");
     }
 }
 

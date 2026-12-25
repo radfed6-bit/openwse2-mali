@@ -68,8 +68,9 @@ struct VulkanD3d9Config {
     // Requested Vulkan swapchain present mode ("fifo", "mailbox", "immediate", "fifo_relaxed").
     // Falls back to VK_PRESENT_MODE_FIFO_KHR when the surface does not advertise the requested mode.
     std::string present_mode = "fifo";
-    // Tighter Vulkan allocator block/ring/flush caps for <= 4.5 GiB RAM devices (e.g. 4 GB Mali-G57).
-    // Automatically enabled on non-mock GPUs when device-local memory heap <= 4.5 GiB.
+    // Tighter Vulkan allocator block/ring/flush caps for <= 4.8 GiB RAM devices (e.g. 4 GB phones).
+    // Set explicitly by the platform layer from physical RAM; on non-mock Mali GPUs, also
+    // auto-enabled when the reported device-local memory heap is <= 4.8 GiB.
     bool low_memory_mode = false;
     // Diagnostics: per kind of draw, its draws, triangles and the pixels that passed the depth
     // test (an occlusion query around every draw; draws are not merged). `take_draw_census()`.
@@ -286,5 +287,9 @@ void decode_d3d9_surface_level_rgba8(std::uint32_t d3d_fmt,
                                      std::span<const std::uint8_t> src,
                                      std::uint32_t row_pitch,
                                      std::vector<std::uint8_t>& out);
+
+// Returns the last coarse stage entered by `VulkanD3d9Backend` (lock-free, async-signal-safe
+// string literal) so signal handlers can pinpoint faults inside proprietary Vulkan drivers.
+[[nodiscard]] const char* vulkan_backend_last_stage() noexcept;
 
 }  // namespace wse::platform

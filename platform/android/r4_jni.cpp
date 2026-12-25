@@ -18,7 +18,9 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
+#include <unwind.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -438,6 +440,7 @@ private:
 
 std::mutex g_report_m;
 std::FILE* g_report = nullptr;
+std::atomic<int> g_report_fd{-1};
 std::string g_progress_path;
 std::atomic<std::uint64_t> g_va_game_screen{0U};
 std::atomic<std::uint64_t> g_va_cheat_mode{0U};
@@ -925,6 +928,190 @@ void report(const std::string& text) {
         std::fflush(g_report);
     }
     __android_log_write(ANDROID_LOG_INFO, kTag, text.c_str());
+}
+
+// Chained signal wrapper installed right after `r4_startup.cpp` registers its own `on_signal`,
+// keeping `r4_startup.cpp` untouched (which preserves `translator_fingerprint` and the on-device
+// AOT cache) while logging the Vulkan stage breadcrumb, ARM64 pc/lr/fp/sp, and a symbolized host
+// backtrace before delegating to `r4_startup.cpp`'s guest crash report.
+constexpr int kHostCrashSignals[4] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+struct sigaction g_prev_crash_actions[4]{};
+std::atomic<bool> g_host_crash_wrapper_installed{false};
+std::atomic<int> g_host_crash_wrapper_entered{0};
+
+int crash_signal_slot(int sig) noexcept {
+    for (int i = 0; i < 4; ++i) {
+        if (kHostCrashSignals[i] == sig) return i;
+    }
+    return -1;
+}
+
+void format_host_symbol(char* dst, std::size_t cap, std::uintptr_t addr) noexcept {
+    if (cap == 0U) return;
+    if (addr == 0U) {
+        std::snprintf(dst, cap, "0x0");
+        return;
+    }
+    Dl_info dl{};
+    if (dladdr(reinterpret_cast<void*>(addr), &dl) != 0 && dl.dli_fname != nullptr) {
+        const char* lib = dl.dli_fname;
+        const std::uintptr_t fbase = reinterpret_cast<std::uintptr_t>(dl.dli_fbase);
+        const std::uintptr_t rel = (addr >= fbase) ? (addr - fbase) : addr;
+        if (dl.dli_sname != nullptr && dl.dli_saddr != nullptr) {
+            const std::uintptr_t sbase = reinterpret_cast<std::uintptr_t>(dl.dli_saddr);
+            const std::uintptr_t soff = (addr >= sbase) ? (addr - sbase) : 0U;
+            std::snprintf(dst, cap, "0x%llx (%s+0x%llx | %s+0x%llx)",
+                          static_cast<unsigned long long>(addr), dl.dli_sname,
+                          static_cast<unsigned long long>(soff), lib,
+                          static_cast<unsigned long long>(rel));
+        } else {
+            std::snprintf(dst, cap, "0x%llx (%s+0x%llx)",
+                          static_cast<unsigned long long>(addr), lib,
+                          static_cast<unsigned long long>(rel));
+        }
+    } else {
+        std::snprintf(dst, cap, "0x%llx", static_cast<unsigned long long>(addr));
+    }
+}
+
+struct HostUnwindState {
+    std::uintptr_t frames[24]{};
+    std::size_t count = 0U;
+};
+
+_Unwind_Reason_Code host_unwind_callback(struct _Unwind_Context* ctx, void* arg) {
+    auto* st = static_cast<HostUnwindState*>(arg);
+    if (st == nullptr || st->count >= (sizeof(st->frames) / sizeof(st->frames[0]))) {
+        return _URC_END_OF_STACK;
+    }
+    const std::uintptr_t ip = _Unwind_GetIP(ctx);
+    if (ip != 0U) {
+        st->frames[st->count++] = ip;
+    }
+    return _URC_NO_REASON;
+}
+
+void write_crash_diag_text(const char* text, std::size_t len) noexcept {
+    if (text == nullptr || len == 0U) return;
+    if (g_report_m.try_lock()) {
+        if (g_report != nullptr) {
+            (void)std::fwrite(text, 1U, len, g_report);
+            std::fflush(g_report);
+        }
+        g_report_m.unlock();
+    } else {
+        const int fd = g_report_fd.load(std::memory_order_acquire);
+        if (fd >= 0) {
+            std::size_t off = 0U;
+            while (off < len) {
+                const ssize_t n = ::write(fd, text + off, len - off);
+                if (n <= 0) break;
+                off += static_cast<std::size_t>(n);
+            }
+        }
+    }
+    __android_log_write(ANDROID_LOG_ERROR, kTag, text);
+}
+
+void on_host_crash_signal(int sig, siginfo_t* info, void* uctx) {
+    const int slot = crash_signal_slot(sig);
+    if (g_host_crash_wrapper_entered.exchange(1) == 0) {
+        char buf[4096]{};
+        std::size_t pos = 0U;
+        auto append = [&](const char* s) noexcept {
+            if (s == nullptr || pos + 1U >= sizeof(buf)) return;
+            const std::size_t rem = sizeof(buf) - 1U - pos;
+            const std::size_t n = std::min(std::strlen(s), rem);
+            std::memcpy(buf + pos, s, n);
+            pos += n;
+            buf[pos] = '\0';
+        };
+        char line[384]{};
+        const std::uintptr_t fault_addr =
+            (info != nullptr) ? reinterpret_cast<std::uintptr_t>(info->si_addr) : 0U;
+        const int si_code = (info != nullptr) ? info->si_code : 0;
+        std::snprintf(line, sizeof(line),
+                      "\n-- host crash diagnostics --\n"
+                      "host signal: %d (si_code=%d, addr=0x%llx)\n"
+                      "vulkan stage: %s\n",
+                      sig, si_code, static_cast<unsigned long long>(fault_addr),
+                      wse::platform::vulkan_backend_last_stage());
+        append(line);
+
+        std::uintptr_t pc = 0U;
+        std::uintptr_t lr = 0U;
+        std::uintptr_t fp = 0U;
+        std::uintptr_t sp = 0U;
+#if defined(__aarch64__)
+        if (uctx != nullptr) {
+            const auto* uc = static_cast<const ucontext_t*>(uctx);
+            pc = static_cast<std::uintptr_t>(uc->uc_mcontext.pc);
+            lr = static_cast<std::uintptr_t>(uc->uc_mcontext.regs[30]);
+            fp = static_cast<std::uintptr_t>(uc->uc_mcontext.regs[29]);
+            sp = static_cast<std::uintptr_t>(uc->uc_mcontext.sp);
+        }
+#elif defined(__x86_64__)
+        if (uctx != nullptr) {
+            const auto* uc = static_cast<const ucontext_t*>(uctx);
+            pc = static_cast<std::uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
+            fp = static_cast<std::uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]);
+            sp = static_cast<std::uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]);
+        }
+#endif
+        char sym[256]{};
+        if (pc != 0U) {
+            format_host_symbol(sym, sizeof(sym), pc);
+            std::snprintf(line, sizeof(line), "host pc: %s\n", sym);
+            append(line);
+        }
+        if (lr != 0U) {
+            format_host_symbol(sym, sizeof(sym), lr);
+            std::snprintf(line, sizeof(line), "host lr: %s\n", sym);
+            append(line);
+        }
+        if (fp != 0U || sp != 0U) {
+            std::snprintf(line, sizeof(line), "host fp: 0x%llx sp: 0x%llx\n",
+                          static_cast<unsigned long long>(fp),
+                          static_cast<unsigned long long>(sp));
+            append(line);
+        }
+
+        HostUnwindState bt{};
+        (void)_Unwind_Backtrace(&host_unwind_callback, &bt);
+        if (bt.count > 0U) {
+            std::snprintf(line, sizeof(line), "host backtrace (%zu frames):\n", bt.count);
+            append(line);
+            for (std::size_t i = 0U; i < bt.count; ++i) {
+                format_host_symbol(sym, sizeof(sym), bt.frames[i]);
+                std::snprintf(line, sizeof(line), "  #%02zu %s\n", i, sym);
+                append(line);
+            }
+        }
+        write_crash_diag_text(buf, pos);
+    }
+
+    if (slot >= 0) {
+        const struct sigaction& prev = g_prev_crash_actions[slot];
+        if ((prev.sa_flags & SA_SIGINFO) != 0 && prev.sa_sigaction != nullptr &&
+            prev.sa_sigaction != &on_host_crash_signal) {
+            prev.sa_sigaction(sig, info, uctx);
+        } else if ((prev.sa_flags & SA_SIGINFO) == 0 && prev.sa_handler != nullptr &&
+                   prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) {
+            prev.sa_handler(sig);
+        }
+    }
+    std::_Exit(wse::recomp::kStartupHostSignal);
+}
+
+void install_host_crash_signal_wrapper() noexcept {
+    if (g_host_crash_wrapper_installed.exchange(true, std::memory_order_acq_rel)) return;
+    for (int i = 0; i < 4; ++i) {
+        struct sigaction sa {};
+        sa.sa_sigaction = &on_host_crash_signal;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        (void)sigaction(kHostCrashSignals[i], &sa, &g_prev_crash_actions[i]);
+    }
 }
 
 std::string format_fixed1(double v) {
@@ -1772,7 +1959,15 @@ int run_startup_common(JNIEnv* env, jobject bridge, const std::string& copy_dir,
     }
     o.quiet = false;
     o.frame_limit = frames <= 0 ? 0 : static_cast<std::uint64_t>(frames);
-    o.log = report;
+    g_host_crash_wrapper_installed.store(false, std::memory_order_release);
+    g_host_crash_wrapper_entered.store(0, std::memory_order_release);
+    o.log = [](const std::string& text) {
+        if (!g_host_crash_wrapper_installed.load(std::memory_order_acquire) &&
+            text.find("-- TLS callbacks, DllMain, entry point --") != std::string::npos) {
+            install_host_crash_signal_wrapper();
+        }
+        report(text);
+    };
     o.on_text_focus = [hud](bool focused) {
         if (hud) hud->ui_action(focused ? "text_focus_on" : "text_focus_off");
     };
@@ -1820,6 +2015,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     {
         const std::lock_guard<std::mutex> lock(g_report_m);
         g_report = std::fopen((work / "report.txt").c_str(), "w");
+        g_report_fd.store(g_report != nullptr ? ::fileno(g_report) : -1, std::memory_order_release);
     }
     g_progress_path = (work / "progress.txt").string();
     wse::recomp::shim::D3d9::created_hook() = nullptr;
@@ -1851,6 +2047,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
     {
         const std::lock_guard<std::mutex> lock(g_report_m);
         g_report = std::fopen((work / "report.txt").c_str(), "w");
+        g_report_fd.store(g_report != nullptr ? ::fileno(g_report) : -1, std::memory_order_release);
     }
     start_memory_logger();
     g_progress_path = (work / "progress.txt").string();

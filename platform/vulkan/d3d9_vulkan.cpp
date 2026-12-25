@@ -60,6 +60,12 @@ namespace {
 
 using namespace wse::recomp;
 
+std::atomic<const char*> g_vk_last_stage{"uninitialized"};
+
+inline void set_vk_stage(const char* stage) noexcept {
+    g_vk_last_stage.store(stage, std::memory_order_release);
+}
+
 constexpr std::uint32_t kMaxSamplers = 16U;
 constexpr std::uint32_t kDummyVertexBinding = 15U;
 // The packed position stream of a skinned stream 0 (`PositionStreamLayout`), when the draw leaves
@@ -2341,6 +2347,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     bool create_swapchain_for_surface_locked() {
+        set_vk_stage("wsi:surface_queries");
         if (vk_surface == VK_NULL_HANDLE || vk.get_phys_surface_caps == nullptr ||
             vk.get_phys_surface_formats == nullptr || vk.create_swapchain == nullptr ||
             vk.get_swapchain_images == nullptr) {
@@ -2400,6 +2407,7 @@ struct VulkanD3d9Backend::Impl {
                             caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ||
                             caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
         // Pre-rotate only where the last post pass can draw straight into an RGBA8 swapchain.
+        set_vk_stage("wsi:prerotate_postfx");
         const bool prerotate = turned && !prerotate_off && (caps.supportedTransforms & caps.currentTransform) != 0U &&
                                chosen_fmt.format == VK_FORMAT_R8G8B8A8_UNORM && init_postfx_locked() &&
                                post_present_rp != VK_NULL_HANDLE && post_copy_pip != VK_NULL_HANDLE;
@@ -2430,6 +2438,7 @@ struct VulkanD3d9Backend::Impl {
             comp_alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
         }
 
+        set_vk_stage("wsi:present_modes");
         VkPresentModeKHR chosen_pm = VK_PRESENT_MODE_FIFO_KHR;
         if (vk.get_phys_surface_present_modes != nullptr) {
             std::uint32_t pm_cnt = 0U;
@@ -2482,6 +2491,7 @@ struct VulkanD3d9Backend::Impl {
         sci.clipped = VK_TRUE;
         sci.oldSwapchain = old_sc;
 
+        set_vk_stage("wsi:vkCreateSwapchainKHR");
         VkSwapchainKHR next_sc = VK_NULL_HANDLE;
         const VkResult r = vk.create_swapchain(h.device, &sci, nullptr, &next_sc);
         // Views and framebuffers reference `old_sc`'s images; destroy them before `old_sc`.
@@ -2496,6 +2506,7 @@ struct VulkanD3d9Backend::Impl {
             return false;
         }
 
+        set_vk_stage("wsi:get_swapchain_images");
         std::uint32_t sc_cnt = 0U;
         if (vk.get_swapchain_images(h.device, next_sc, &sc_cnt, nullptr) != VK_SUCCESS || sc_cnt == 0U) {
             vk.destroy_swapchain(h.device, next_sc, nullptr);
@@ -2534,6 +2545,7 @@ struct VulkanD3d9Backend::Impl {
     }
 
     bool setup_swapchain_locked() {
+        set_vk_stage("wsi:vkCreateAndroidSurfaceKHR");
         if (active_window == nullptr || vk.create_android_surface == nullptr || vk.destroy_surface == nullptr ||
             vk.get_phys_surface_support == nullptr || vk.create_semaphore == nullptr ||
             vk.destroy_semaphore == nullptr || vk.acquire_next_image == nullptr || vk.queue_present == nullptr) {
@@ -4315,6 +4327,7 @@ void main() {
             return false;
         };
 
+        set_vk_stage("postfx:compile_shaders");
         std::string err_msg;
         if (!compile_post_shader(kPostVertex, wse::asset::SpirvStage::Vertex, post_vs, err_msg) ||
             !compile_post_shader(kFsrRcas, wse::asset::SpirvStage::Fragment, post_rcas_fs, err_msg) ||
@@ -4341,6 +4354,7 @@ void main() {
             return fail_postfx("failed(missing vkCmdPushConstants)");
         }
 
+        set_vk_stage("postfx:layout_and_rp");
         VkDescriptorSetLayoutBinding b{};
         b.binding = 0U;
         b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -4494,6 +4508,7 @@ void main() {
             return vk.create_graphics_pipelines(h.device, pipeline_cache, 1U, &gpci, nullptr, &out_pip) == VK_SUCCESS;
         };
 
+        set_vk_stage("postfx:vkCreateGraphicsPipelines");
         if (!make_pip(post_rcas_fs, post_rcas_pip) ||
             !make_pip(post_fxaa_fs, post_fxaa_pip) ||
             !make_pip(post_copy_fs, post_copy_pip)) {
@@ -5267,6 +5282,7 @@ void main() {
     }
 
     void load_pipeline_cache() {
+        set_vk_stage("init:pipeline_cache_read");
         if (vk.create_pipeline_cache == nullptr) {
             report.pipeline_cache_active = false;
             report.missing_features.push_back("VkPipelineCache(missing proc)");
@@ -5290,6 +5306,7 @@ void main() {
         ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
         ci.initialDataSize = init_data.size();
         ci.pInitialData = init_data.empty() ? nullptr : init_data.data();
+        set_vk_stage("init:vkCreatePipelineCache");
         if (vk.create_pipeline_cache(h.device, &ci, nullptr, &pipeline_cache) == VK_SUCCESS &&
             pipeline_cache != VK_NULL_HANDLE) {
             report.pipeline_cache_active = true;
@@ -5297,6 +5314,7 @@ void main() {
         }
         if (!init_data.empty()) {
             // Retry with an empty cache so corrupted or driver-incompatible bytes never disable caching.
+            set_vk_stage("init:vkCreatePipelineCache_retry");
             ci.initialDataSize = 0U;
             ci.pInitialData = nullptr;
             pipeline_cache = VK_NULL_HANDLE;
@@ -5774,12 +5792,14 @@ void main() {
             destroy_dummy_tex(dst);
             return false;
         }
+        set_vk_stage("init:dummy_tex_staging_memcpy");
         std::vector<std::uint8_t> px(ici.arrayLayers * 4U, 255U);
         for (std::size_t i = 0; i < px.size(); i += 4U) px[i] = px[i + 1U] = px[i + 2U] = rgb;
         if (!ensure_staging(px.size(), err)) return false;
         std::memcpy(staging_mem.mapped, px.data(), px.size());
         alloc.flush(staging_mem, 0, px.size());
 
+        set_vk_stage("init:dummy_tex_upload_submit");
         (void)vk.reset_cmd_buffer(upload_cmd, 0U);
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -5812,14 +5832,17 @@ void main() {
     }
 
     bool init(std::uint32_t w, std::uint32_t ht, std::string* err) {
+        set_vk_stage("init:start");
         shutdown();
         report = D3d9DriverReport{};
         etc2_cache_bytes = 0U;
+        set_vk_stage("init:prune_texcache");
         if (!config.texture_cache_dir.empty() && config.max_texture_cache_bytes > 0U) {
             etc2_cache_bytes =
                 wse::asset::prune_texture_cache_lru(config.texture_cache_dir, config.max_texture_cache_bytes)
                     .remaining_bytes;
         }
+        set_vk_stage("init:extract_handles");
         if (!loader || !vulkan_loader_extract_handles(*loader, h)) {
             report.ok = false;
             report.error = "VulkanDriverLoader has no active VkDevice";
@@ -5842,11 +5865,13 @@ void main() {
         report.texture_compression_bc = h.probe.texture_compression_bc;
         report.is_mali = h.probe.is_mali;
         report.mali_profile = h.probe.mali_profile;
-        // Enable compact allocator blocks & ring thresholds on <= 4.5 GiB devices (such as 4 GB
-        // Mali-G57 phones like Samsung Galaxy A07 4G) or when explicitly requested.
+        // Enable compact allocator blocks & ring thresholds when explicitly requested (e.g. from
+        // Android's physical-RAM check <= 4800 MiB) or on Mali devices whose device-local heap is
+        // <= 4.8 GiB. Non-Mali drivers (Adreno, Xclipse, PowerVR) may advertise a capped heap
+        // smaller than physical RAM, so they rely on `config.low_memory_mode`.
         constexpr std::uint64_t kLowMemHeapCutoff = 4800ULL * 1024ULL * 1024ULL;
         low_mem_active = config.low_memory_mode ||
-                         (!h.is_mock && h.probe.device_local_heap_bytes > 0ULL &&
+                         (!h.is_mock && h.probe.is_mali && h.probe.device_local_heap_bytes > 0ULL &&
                           h.probe.device_local_heap_bytes <= kLowMemHeapCutoff);
         report.low_memory_mode = low_mem_active;
         initial_ubo_ring_bytes = low_mem_active ? (1ULL * 1024ULL * 1024ULL) : kInitialUboRingBytes;
@@ -5854,6 +5879,7 @@ void main() {
         retired_images_flush = low_mem_active ? 64U : kRetiredImagesFlush;
         max_dyn_instances = low_mem_active ? 24U : kMaxDynInstances;
 
+        set_vk_stage("init:glslang_create");
         compiler = wse::asset::create_glslang_shader_compiler();
         if (!compiler) {
             report.error = "glslang shader compiler unavailable";
@@ -5861,6 +5887,7 @@ void main() {
             return false;
         }
 
+        set_vk_stage("init:phys_queries");
         if (vk.get_phys_props != nullptr && h.physical_device != VK_NULL_HANDLE) {
             vk.get_phys_props(h.physical_device, &phys_props);
             report.max_image_dimension_2d = phys_props.limits.maxImageDimension2D;
@@ -5892,6 +5919,7 @@ void main() {
             gpu_ready = false;
             bb_width = std::max<std::uint32_t>(1U, w);
             bb_height = std::max<std::uint32_t>(1U, ht);
+            set_vk_stage("init:done");
             return true;
         }
 
@@ -6004,6 +6032,7 @@ void main() {
             return false;
         }
 
+        set_vk_stage("init:alloc_init");
         const VkDeviceSize buf_blk = low_mem_active ? (4ULL * 1024ULL * 1024ULL) : kSharedAllocBlockBytes;
         const VkDeviceSize img_blk = low_mem_active ? (2ULL * 1024ULL * 1024ULL) : kSharedImageBlockBytes;
         alloc.init(h.device, &vk, h.physical_device, phys_props.limits.nonCoherentAtomSize, buf_blk, img_blk);
@@ -6011,6 +6040,7 @@ void main() {
         gpu_ready = true;
 
         // Allocate upload & frame command buffers + fences.
+        set_vk_stage("init:cmd_and_fences");
         {
             VkCommandBufferAllocateInfo cbai{};
             cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -6062,6 +6092,7 @@ void main() {
         load_pipeline_cache();
 
         // Descriptor set layouts: set 0 (VS + PS dynamic UBOs), set 1 (16 combined image samplers).
+        set_vk_stage("init:descriptors_and_layout");
         {
             std::array<VkDescriptorSetLayoutBinding, 2> b0{};
             b0[0] = {0U, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1U, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
@@ -6122,6 +6153,7 @@ void main() {
             }
         }
 
+        set_vk_stage("init:host_rings");
         bool rings_ok = create_host_ring(ubo_ring, initial_ubo_ring_bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, err) &&
                         bind_ubo_desc_set(ubo_ring.buf, ubo_desc_set, err) &&
                         create_host_ring(dyn_geom_ring, kInitialDynGeomBytes,
@@ -6140,6 +6172,7 @@ void main() {
         }
 
         // Dummy 16-byte vertex buffer {0, 0, 0, 1}.
+        set_vk_stage("init:dummy_vb");
         {
             VkBufferCreateInfo bi{};
             bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -6163,20 +6196,28 @@ void main() {
             alloc.flush(dummy_vb_mem, 0, 16);
         }
 
+        set_vk_stage("init:default_sampler");
         default_sampler = get_sampler(D3d9SamplerState{});
+        set_vk_stage("init:dummy_textures");
         if (default_sampler == VK_NULL_HANDLE ||
             !create_dummy_texture(0, dummy_2d, err) ||
             !create_dummy_texture(1, dummy_cube, err) ||
             !create_dummy_texture(2, dummy_3d, err) ||
             !create_dummy_texture(0, unbound_2d, err, 0U) ||
             !create_dummy_texture(1, unbound_cube, err, 0U) ||
-            !create_dummy_texture(2, unbound_3d, err, 0U) ||
-            !create_backbuffer(w, ht, err)) {
-            report.error = err != nullptr ? *err : "backbuffer/dummy init failed";
+            !create_dummy_texture(2, unbound_3d, err, 0U)) {
+            report.error = err != nullptr ? *err : "dummy init failed";
+            shutdown();
+            return false;
+        }
+        set_vk_stage("init:create_backbuffer");
+        if (!create_backbuffer(w, ht, err)) {
+            report.error = err != nullptr ? *err : "backbuffer init failed";
             shutdown();
             return false;
         }
 
+        set_vk_stage("init:query_pools");
         if (config.draw_census && vk.create_query_pool != nullptr && vk.get_query_pool_results != nullptr &&
             vk.cmd_reset_query_pool != nullptr && vk.cmd_begin_query != nullptr && vk.cmd_end_query != nullptr) {
             census_precise = phys_features.occlusionQueryPrecise == VK_TRUE;
@@ -6230,16 +6271,19 @@ void main() {
         }
 
         if (config.sharpness > 0.0F || config.fxaa) {
+            set_vk_stage("init:postfx");
             (void)init_postfx_locked();
         }
         update_render_report();
 
 #ifdef __ANDROID__
         if (active_window != nullptr) {
+            set_vk_stage("init:android_presentation");
             setup_android_presentation_locked();
         }
 #endif
 
+        set_vk_stage("init:done");
         report.ok = true;
         return true;
     }
@@ -10479,5 +10523,10 @@ std::size_t VulkanD3d9Backend::cached_pipeline_count() const noexcept { return i
 std::size_t VulkanD3d9Backend::cached_sampler_count() const noexcept { return impl_->sampler_cache.size(); }
 std::size_t VulkanD3d9Backend::cached_descriptor_set_count() const noexcept { return impl_->sampler_set_cache.size(); }
 const std::string& VulkanD3d9Backend::last_error() const noexcept { return impl_->last_error; }
+
+const char* vulkan_backend_last_stage() noexcept {
+    const char* s = g_vk_last_stage.load(std::memory_order_acquire);
+    return s != nullptr ? s : "unknown";
+}
 
 }  // namespace wse::platform
