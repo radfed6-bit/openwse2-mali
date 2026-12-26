@@ -33,8 +33,10 @@
 
 #if __has_include("saf_jni_util.h")
 #include "saf_jni_util.h"
+#include "aaudio_device.h"
 #else
 #include "../../platform/android/saf_jni_util.h"
+#include "../../platform/android/aaudio_device.h"
 #endif
 
 #include "wse/asset/shader.h"
@@ -5560,6 +5562,190 @@ void test_mali_support_and_low_memory() {
     }
 }
 
+void test_vulkan_platform_audit_fixes() {
+    using namespace wse::platform;
+
+    // 1. SpscStereoAudioRing: wraparound, lock-free request_clear(), and concurrent stress.
+    {
+        SpscStereoAudioRing ring(16U);
+        expect(ring.capacity_frames() == 16U && ring.queued_frames() == 0U && !ring.has_ever_written(),
+               "SpscStereoAudioRing: initial state");
+        std::array<float, 20> old_frames{};
+        for (std::size_t i = 0; i < 10U; ++i) {
+            old_frames[2U * i] = static_cast<float>(i + 1U);
+            old_frames[2U * i + 1U] = -static_cast<float>(i + 1U);
+        }
+        expect(ring.write(old_frames) == 10U && ring.queued_frames() == 10U,
+               "SpscStereoAudioRing: write 10 frames");
+        // Request clear, then immediately write 4 new frames BEFORE consumer runs:
+        // consumer must drop the 10 pre-clear frames and deliver the 4 post-clear frames intact.
+        ring.request_clear();
+        std::array<float, 8> new_frames{100.0F, 101.0F, 102.0F, 103.0F, 104.0F, 105.0F, 106.0F, 107.0F};
+        expect(ring.write(new_frames) == 4U && ring.queued_frames() == 4U,
+               "SpscStereoAudioRing: post-clear write reports only newly queued frames");
+        std::array<float, 12> out{};
+        const std::size_t got = ring.read(out.data(), 6U);
+        expect(got == 4U && out[0] == 100.0F && out[7] == 107.0F && out[8] == 0.0F && out[11] == 0.0F &&
+                   ring.queued_frames() == 0U,
+               "SpscStereoAudioRing: consumer drops pre-clear audio, preserves post-clear audio, zero-pads tail");
+
+        // Multithreaded SPSC + request_clear() stress test: verify every read frame is either
+        // silence or a valid paired stereo sample (L == -R, non-decreasing sequence).
+        ring.reset(256U);
+        std::atomic<bool> stop{false};
+        std::atomic<bool> bad{false};
+        std::thread consumer([&] {
+            std::array<float, 64> buf{};
+            float last_l = 0.0F;
+            while (!stop.load(std::memory_order_acquire)) {
+                const std::size_t n = ring.read(buf.data(), 32U);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const float l = buf[2U * i];
+                    const float r = buf[2U * i + 1U];
+                    if (l != -r || l < last_l) {
+                        bad.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    last_l = l;
+                }
+            }
+        });
+        std::array<float, 16> chunk{};
+        float seq = 1.0F;
+        for (int iter = 0; iter < 4000; ++iter) {
+            for (std::size_t i = 0; i < 8U; ++i) {
+                chunk[2U * i] = seq;
+                chunk[2U * i + 1U] = -seq;
+                seq += 1.0F;
+            }
+            (void)ring.write(chunk);
+            if ((iter % 127) == 0) ring.request_clear();
+        }
+        stop.store(true, std::memory_order_release);
+        consumer.join();
+        expect(!bad.load(std::memory_order_acquire),
+               "SpscStereoAudioRing: concurrent producer/request_clear/consumer preserves paired monotonic frames");
+    }
+
+    // 2. quantize_vulkan_sampler_lod_bias: strictly <= maxSamplerLodBias even on non-1/16 limits.
+    {
+        const float q_pos = quantize_vulkan_sampler_lod_bias(16.0F, 15.99F);
+        const float q_neg = quantize_vulkan_sampler_lod_bias(-16.0F, 15.99F);
+        expect(q_pos <= 15.99F && std::fabs(q_pos - 15.9375F) < 1e-6F,
+               "Vulkan: quantize_vulkan_sampler_lod_bias steps inward when rounding exceeds maxSamplerLodBias");
+        expect(q_neg >= -15.99F && std::fabs(q_neg + 15.9375F) < 1e-6F,
+               "Vulkan: quantize_vulkan_sampler_lod_bias steps inward for negative bias");
+        const float q_zero = quantize_vulkan_sampler_lod_bias(-0.001F, 15.99F);
+        expect(q_zero == 0.0F && !std::signbit(q_zero),
+               "Vulkan: quantize_vulkan_sampler_lod_bias normalizes -0.0f");
+        expect(quantize_vulkan_sampler_lod_bias(std::numeric_limits<float>::quiet_NaN(), 15.99F) == 0.0F &&
+                   quantize_vulkan_sampler_lod_bias(std::numeric_limits<float>::infinity(), 15.99F) == 0.0F &&
+                   quantize_vulkan_sampler_lod_bias(1.5F, 0.0F) == 0.0F,
+               "Vulkan: quantize_vulkan_sampler_lod_bias handles NaN/Inf/zero-limit safely");
+    }
+
+    // 3. compute_d3d9_clear_rects: clips empty and explicit clear rects against viewport and scissor.
+    {
+        wse::recomp::D3d9Viewport vp{};
+        vp.x = 10U;
+        vp.y = 20U;
+        vp.width = 100U;
+        vp.height = 80U;
+        const wse::recomp::D3d9Rect sci{30, 10, 80, 70};
+        std::vector<wse::recomp::D3d9Rect> out;
+        compute_d3d9_clear_rects(200U, 200U, vp, true, sci, {}, out);
+        expect(out.size() == 1U && out[0].left == 30 && out[0].top == 20 && out[0].right == 80 && out[0].bottom == 70,
+               "Vulkan: scissored clear with empty rects intersects viewport and scissor");
+
+        const std::array<wse::recomp::D3d9Rect, 2> explicit_rects{{
+            {0, 0, 50, 50},
+            {90, 0, 120, 100},  // outside scissor [30..80)
+        }};
+        compute_d3d9_clear_rects(200U, 200U, vp, true, sci, explicit_rects, out);
+        expect(out.size() == 1U && out[0].left == 30 && out[0].top == 20 && out[0].right == 50 && out[0].bottom == 50,
+               "Vulkan: scissored clear with explicit rects clips and drops disjoint rects");
+
+        const wse::recomp::D3d9Rect disjoint_sci{150, 150, 180, 180};
+        compute_d3d9_clear_rects(200U, 200U, vp, true, disjoint_sci, {}, out);
+        expect(out.empty(), "Vulkan: disjoint scissor produces no clear rects");
+    }
+
+    // 4. VulkanD3d9Backend thread-safe stat getters & report_snapshot() concurrent with shader mutations.
+    {
+        auto loader = std::make_shared<VulkanDriverLoader>();
+        VulkanMockConfig mcfg{};
+        mcfg.mode = DriverMode::system;
+        mcfg.device_name = "Mock ThreadSafety GPU";
+        mcfg.direct_icd = false;
+        VulkanDriverProbeResult probe{};
+        expect(loader->load_mock_icd(mcfg) && loader->probe_and_create_device(probe),
+               "Vulkan: mock loader init for thread-safe stat getters test");
+        VulkanD3d9Backend bk(loader);
+        std::string err;
+        expect(bk.init(64U, 64U, 21U, 75U, &err), "Vulkan: mock backend init for thread-safe stat getters test");
+
+        std::atomic<bool> done{false};
+        std::size_t snapshot_checks = 0U;
+        std::thread reader([&] {
+            while (!done.load(std::memory_order_acquire)) {
+                (void)bk.compiled_shader_count();
+                (void)bk.failed_shader_count();
+                (void)bk.cached_pipeline_count();
+                (void)bk.cached_sampler_count();
+                (void)bk.cached_descriptor_set_count();
+                const auto rep = bk.report_snapshot();
+                const auto le = bk.last_error_copy();
+                (void)le;
+                if (rep.ok) ++snapshot_checks;
+            }
+        });
+        // Minimal invalid bytecode entries still exercise shader_by_hash insertion/rehash concurrently.
+        for (std::uint64_t i = 1U; i <= 200U; ++i) {
+            std::array<std::uint8_t, 8> bc{0x00U, 0x03U, 0xFFU, 0xFFU,
+                                           static_cast<std::uint8_t>(i & 0xFFU),
+                                           static_cast<std::uint8_t>((i >> 8U) & 0xFFU), 0x00U, 0x00U};
+            bk.create_shader(i, true, bc);
+            if ((i & 3U) == 0U) bk.destroy_shader(i - 2U);
+        }
+        done.store(true, std::memory_order_release);
+        reader.join();
+        expect(snapshot_checks > 0U && bk.report_snapshot().ok,
+               "Vulkan: concurrent stat getters and report_snapshot() succeed safely under mutation");
+    }
+
+    // 5. Real Vulkan GPU (when available): scissored clear + D24S8 depth/stencil clear + read_surface(0).
+    {
+        auto loader = std::make_shared<VulkanDriverLoader>();
+        VulkanDriverProbeResult probe{};
+        std::string err;
+        if (loader->load_system(&err) && loader->probe_and_create_device(probe) && loader->can_execute_gpu()) {
+            VulkanD3d9Backend bk(loader);
+            if (bk.init(16U, 16U, 21U, 75U, &err)) {
+                wse::recomp::D3d9DrawState st{};
+                st.reset_defaults();
+                st.viewport = {0U, 0U, 16U, 16U, 0.0F, 1.0F};
+                // Full-screen red clear + depth + stencil (exercises D24S8 STENCIL_BIT view aspect).
+                bk.clear(st, 1U | 2U | 4U, 0xFFFF0000U, 1.0F, 0U, {});
+                // Scissored green clear of [4..12, 4..12) only.
+                st.rs[174] = 1U;  // D3DRS_SCISSORTESTENABLE
+                st.scissor = {4, 4, 12, 12};
+                bk.clear(st, 1U | 2U | 4U, 0xFF00FF00U, 0.5F, 1U, {});
+
+                std::vector<std::uint8_t> bgra;
+                std::uint32_t rw = 0U, rh = 0U;
+                const bool rb_ok = bk.read_surface(0U, bgra, rw, rh);
+                // read_surface returns BGRA8 (B,G,R,A).
+                const std::size_t corner = 0U;                       // (0,0) must stay red
+                const std::size_t center = (8U * 16U + 8U) * 4U;     // (8,8) must be green
+                expect(rb_ok && rw == 16U && rh == 16U && bgra.size() == 16U * 16U * 4U &&
+                           bgra[corner + 0U] == 0U && bgra[corner + 1U] == 0U && bgra[corner + 2U] == 255U &&
+                           bgra[center + 0U] == 0U && bgra[center + 1U] == 255U && bgra[center + 2U] == 0U,
+                       "Vulkan (system): scissored clear + D24S8 stencil clear + read_surface(0) backbuffer readback");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 namespace wse::selftest {
@@ -5588,6 +5774,7 @@ int run_platform_suite(const char* fixture_path) {
     test_r5b_caching_vfs_and_stamps();
     test_frame_presenter();
     test_mali_support_and_low_memory();
+    test_vulkan_platform_audit_fixes();
     if (failures != 0) {
         std::printf("platform tests: FAIL (%d)\n", failures);
         return 1;

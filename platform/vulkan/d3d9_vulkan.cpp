@@ -2967,6 +2967,9 @@ struct VulkanD3d9Backend::Impl {
                 sc_dirty = true;
             } else if (pr == VK_SUBOPTIMAL_KHR) {
                 sc_check = true;
+            } else if (pr == VK_ERROR_SURFACE_LOST_KHR) {
+                note_vk_result_locked("vkQueuePresentKHR", pr);
+                teardown_android_presentation_locked();
             } else if (pr != VK_SUCCESS) {
                 note_vk_result_locked("vkQueuePresentKHR", pr);
                 if (pr == VK_ERROR_DEVICE_LOST) return false;
@@ -3052,30 +3055,33 @@ struct VulkanD3d9Backend::Impl {
                                   slot.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &bl, VK_FILTER_NEAREST);
             }
 
-            std::array<VkImageMemoryBarrier, 2> post_bars{};
-            post_bars[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            post_bars[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            post_bars[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            post_bars[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_bars[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_bars[0].image = src_img;
-            post_bars[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
-            post_bars[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            post_bars[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            VkImageMemoryBarrier src_post{};
+            src_post.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            src_post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src_post.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            src_post.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_post.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_post.image = src_img;
+            src_post.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+            src_post.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            src_post.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0U, 0U, nullptr, 0U, nullptr,
+                                    1U, &src_post);
 
-            post_bars[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            post_bars[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            post_bars[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            post_bars[1].srcQueueFamilyIndex = h.queue_family_foreign ? h.graphics_queue_family : VK_QUEUE_FAMILY_IGNORED;
-            post_bars[1].dstQueueFamilyIndex = h.queue_family_foreign ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED;
-            post_bars[1].image = slot.img;
-            post_bars[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
-            post_bars[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            post_bars[1].dstAccessMask = 0U;
-
+            VkImageMemoryBarrier ahb_post{};
+            ahb_post.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            ahb_post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ahb_post.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            ahb_post.srcQueueFamilyIndex = h.queue_family_foreign ? h.graphics_queue_family : VK_QUEUE_FAMILY_IGNORED;
+            ahb_post.dstQueueFamilyIndex = h.queue_family_foreign ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED;
+            ahb_post.image = slot.img;
+            ahb_post.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U, 0U, 1U};
+            ahb_post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ahb_post.dstAccessMask = 0U;
             vk.cmd_pipeline_barrier(frame_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                     VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0U, 0U, nullptr, 0U, nullptr,
-                                    2U, post_bars.data());
+                                    1U, &ahb_post);
             if (src_img == bb_img) bb_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
             // The compositor gets no GPU fence, so a buffer is handed over only once its frame has
@@ -3557,6 +3563,11 @@ struct VulkanD3d9Backend::Impl {
                 for (FrameSlot& s : slots) {
                     if (s.cmd != VK_NULL_HANDLE) cbs.push_back(s.cmd);
                     if (s.up_cmd != VK_NULL_HANDLE) cbs.push_back(s.up_cmd);
+                    for (VkCommandBuffer scb : s.sec) {
+                        if (scb != VK_NULL_HANDLE) cbs.push_back(scb);
+                    }
+                    s.sec.clear();
+                    s.sec_n = 0U;
                     s.cmd = s.up_cmd = VK_NULL_HANDLE;
                 }
                 if (!cbs.empty()) vk.free_cmd_buffers(h.device, h.command_pool, static_cast<std::uint32_t>(cbs.size()), cbs.data());
@@ -3642,6 +3653,12 @@ struct VulkanD3d9Backend::Impl {
         if (b.vk_buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, b.vk_buf, nullptr);
         b.vk_buf = VK_NULL_HANDLE;
         alloc.free(b.vk_mem);
+        if (b.pos_buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, b.pos_buf, nullptr);
+        b.pos_buf = VK_NULL_HANDLE;
+        alloc.free(b.pos_mem);
+        b.pos_size = 0U;
+        b.pos_decl = 0U;
+        b.pos_src_stride = 0U;
         for (BufferObj::DynInst& d : b.insts) {
             if (d.buf != VK_NULL_HANDLE) vk.destroy_buffer(h.device, d.buf, nullptr);
             alloc.free(d.mem);
@@ -5725,7 +5742,9 @@ void main() {
         }
         ivci.image = depth_img;
         ivci.format = default_depth_fmt;
-        ivci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0U, 1U, 0U, 1U};
+        ivci.subresourceRange = {
+            VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil_aspect(default_depth_fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U),
+            0U, 1U, 0U, 1U};
         if (vk.create_image_view(h.device, &ivci, nullptr, &depth_view) != VK_SUCCESS) {
             set_err(err, "vkCreateImageView(depth) failed");
             destroy_backbuffer();
@@ -6289,17 +6308,9 @@ void main() {
     }
 
     VkSampler get_sampler(const D3d9SamplerState& s, bool compare = false) {
-        float clamped_bias = std::isfinite(s.lod_bias) ? s.lod_bias : 0.0F;
-        if (phys_props.limits.maxSamplerLodBias > 0.0F) {
-            clamped_bias = std::clamp(clamped_bias, -phys_props.limits.maxSamplerLodBias,
-                                      phys_props.limits.maxSamplerLodBias);
-        } else {
-            clamped_bias = 0.0F;
-        }
         // Quantize LOD bias to 1/16 steps so minor floating-point noise never exhausts
-        // Mali's maxSamplerAllocationCount limit.
-        clamped_bias = std::round(clamped_bias * 16.0F) / 16.0F;
-        if (clamped_bias == 0.0F) clamped_bias = 0.0F;  // normalize -0.0f
+        // Mali's maxSamplerAllocationCount limit, while strictly keeping |bias| <= maxSamplerLodBias.
+        const float clamped_bias = quantize_vulkan_sampler_lod_bias(s.lod_bias, phys_props.limits.maxSamplerLodBias);
 
         SamplerKey key{};
         key.compare = compare ? 1U : 0U;
@@ -6855,37 +6866,21 @@ void main() {
         ici.samples = static_cast<VkSampleCountFlagBits>(s.samples);
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         // A multisampled target is only drawn into and resolved (StretchRect), never sampled.
-        // On Mali TBDR GPUs, standalone multisampled depth buffers benefit from transient +
-        // lazily-allocated tile memory so MSAA depth stays on-chip without DRAM backing.
-        const bool try_transient_msaa_depth = report.is_mali && s.depth && s.samples > 1U;
-        ici.usage = s.depth          ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                                        (try_transient_msaa_depth ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : 0U))
+        // Do not mark MSAA depth surfaces TRANSIENT/LAZILY_ALLOCATED because `get_render_pass()`
+        // preserves depth across split passes with STORE_OP_STORE / LOAD_OP_LOAD.
+        ici.usage = s.depth          ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                     : s.samples > 1U ? (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
                                      : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
-            if (try_transient_msaa_depth) {
-                ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-                if (vk.create_image(h.device, &ici, nullptr, &s.img) != VK_SUCCESS) {
-                    s.img = VK_NULL_HANDLE;
-                    return false;
-                }
-            } else {
-                s.img = VK_NULL_HANDLE;
-                return false;
-            }
+            s.img = VK_NULL_HANDLE;
+            return false;
         }
         VkMemoryRequirements reqs{};
         vk.get_image_mem_reqs(h.device, s.img, &reqs);
-        const VkMemoryPropertyFlags pref_flags =
-            (try_transient_msaa_depth &&
-             alloc.has_memory_type(reqs.memoryTypeBits,
-                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))
-                ? VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
-                : 0U;
-        if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, pref_flags, s.mem, &last_error) ||
+        if (!alloc.alloc(reqs, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0U, s.mem, &last_error) ||
             vk.bind_image_memory(h.device, s.img, s.mem.memory, s.mem.offset) != VK_SUCCESS) {
             vk.destroy_image(h.device, s.img, nullptr);
             s.img = VK_NULL_HANDLE;
@@ -6897,8 +6892,10 @@ void main() {
         ivci.image = s.img;
         ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         ivci.format = s.vk_fmt;
-        ivci.subresourceRange = {static_cast<VkImageAspectFlags>(s.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT),
-                                 0U, 1U, 0U, 1U};
+        const VkImageAspectFlags aspect =
+            s.depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil_aspect(s.vk_fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U))
+                    : VK_IMAGE_ASPECT_COLOR_BIT;
+        ivci.subresourceRange = {aspect, 0U, 1U, 0U, 1U};
         if (vk.create_image_view(h.device, &ivci, nullptr, &s.view) != VK_SUCCESS) {
             destroy_surface_gpu(s);
             return false;
@@ -9618,26 +9615,43 @@ bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>
     const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     if (!impl_->gpu_ready) return false;
     if (id == 0U) impl_->land_held_clear();
-    const auto sit = impl_->surfaces.find(id);
-    if (sit == impl_->surfaces.end() || sit->second.depth) return false;
-    Impl::SurfaceObj& s = sit->second;
-    if (s.samples > 1U) return false;  // a multisampled target is read through its resolve
+    if (impl_->active_rt == id && !impl_->render_pass_active &&
+        (impl_->pending_clear_color || impl_->pending_clear_depth)) {
+        (void)impl_->ensure_render_pass_active();
+        impl_->end_render_pass_locked();
+    }
     VkImage img = VK_NULL_HANDLE;
     VkImageLayout* layout = nullptr;
     VkFormat fmt = VK_FORMAT_UNDEFINED;
     std::uint32_t layer = 0U, level = 0U;
-    if (s.img != VK_NULL_HANDLE) {
-        img = s.img;
-        layout = &s.layout;
-        fmt = s.vk_fmt;
+    std::uint32_t w = 0U, hgt = 0U;
+    if (id == 0U) {
+        if (impl_->bb_img == VK_NULL_HANDLE) return false;
+        img = impl_->bb_img;
+        layout = &impl_->bb_layout;
+        fmt = VK_FORMAT_R8G8B8A8_UNORM;
+        w = std::max<std::uint32_t>(1U, impl_->bb_width);
+        hgt = std::max<std::uint32_t>(1U, impl_->bb_height);
     } else {
-        const auto tit = impl_->textures.find(s.parent_tex);
-        if (tit == impl_->textures.end() || tit->second.img == VK_NULL_HANDLE) return false;
-        img = tit->second.img;
-        layout = &tit->second.layout;
-        fmt = tit->second.vk_fmt;
-        layer = s.face;
-        level = s.level;
+        const auto sit = impl_->surfaces.find(id);
+        if (sit == impl_->surfaces.end() || sit->second.depth) return false;
+        Impl::SurfaceObj& s = sit->second;
+        if (s.samples > 1U) return false;  // a multisampled target is read through its resolve
+        if (s.img != VK_NULL_HANDLE) {
+            img = s.img;
+            layout = &s.layout;
+            fmt = s.vk_fmt;
+        } else {
+            const auto tit = impl_->textures.find(s.parent_tex);
+            if (tit == impl_->textures.end() || tit->second.img == VK_NULL_HANDLE) return false;
+            img = tit->second.img;
+            layout = &tit->second.layout;
+            fmt = tit->second.vk_fmt;
+            layer = s.face;
+            level = s.level;
+        }
+        w = std::max<std::uint32_t>(1U, s.width);
+        hgt = std::max<std::uint32_t>(1U, s.height);
     }
     if (*layout == VK_IMAGE_LAYOUT_UNDEFINED) return false;  // never drawn into
     std::uint32_t texel = 0U;
@@ -9648,7 +9662,6 @@ bool VulkanD3d9Backend::read_surface(std::uint64_t id, std::vector<std::uint8_t>
         case VK_FORMAT_R16G16B16A16_SFLOAT: texel = 8U; break;
         default: return false;
     }
-    const std::uint32_t w = std::max<std::uint32_t>(1U, s.width), hgt = std::max<std::uint32_t>(1U, s.height);
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * hgt * texel;
     if (!impl_->ensure_readback(bytes, &impl_->last_error)) return false;
     impl_->flush_pending_draw();
@@ -9899,25 +9912,16 @@ void VulkanD3d9Backend::clear(const D3d9DrawState& state, std::uint32_t flags, s
     }
     if (att_cnt == 0U) return;
 
+    std::vector<D3d9Rect> clipped_rects;
+    compute_d3d9_clear_rects(tw, th, state.viewport, state.rs[174] != 0U, state.scissor, rects, clipped_rects);
     std::vector<VkClearRect> vk_rects;
-    if (rects.empty()) {
-        VkClearRect cr{};
-        cr.rect = {{static_cast<std::int32_t>(state.viewport.x), static_cast<std::int32_t>(state.viewport.y)},
-                   {std::min(vpw, tw - std::min(state.viewport.x, tw)),
-                    std::min(vph, th - std::min(state.viewport.y, th))}};
-        cr.baseArrayLayer = 0U;
-        cr.layerCount = 1U;
-        if (cr.rect.extent.width > 0U && cr.rect.extent.height > 0U) vk_rects.push_back(cr);
-    } else {
-        for (const D3d9Rect& rc : rects) {
-            const std::int32_t l = std::clamp<std::int32_t>(rc.left, 0, static_cast<std::int32_t>(tw));
-            const std::int32_t t = std::clamp<std::int32_t>(rc.top, 0, static_cast<std::int32_t>(th));
-            const std::int32_t ri = std::clamp<std::int32_t>(rc.right, l, static_cast<std::int32_t>(tw));
-            const std::int32_t bt = std::clamp<std::int32_t>(rc.bottom, t, static_cast<std::int32_t>(th));
-            if (ri > l && bt > t) {
-                vk_rects.push_back({{{l, t}, {static_cast<std::uint32_t>(ri - l), static_cast<std::uint32_t>(bt - t)}}, 0U, 1U});
-            }
-        }
+    vk_rects.reserve(clipped_rects.size());
+    for (const D3d9Rect& rc : clipped_rects) {
+        vk_rects.push_back(
+            {{{rc.left, rc.top},
+              {static_cast<std::uint32_t>(rc.right - rc.left), static_cast<std::uint32_t>(rc.bottom - rc.top)}},
+             0U,
+             1U});
     }
     if (!vk_rects.empty()) {
         const auto nr = static_cast<std::uint32_t>(vk_rects.size());
@@ -10504,6 +10508,7 @@ VulkanD3d9Backend::TextureTimings VulkanD3d9Backend::texture_timings() const {
 }
 
 std::size_t VulkanD3d9Backend::compiled_shader_count() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     std::size_t n = 0;
     for (const auto& [k, s] : impl_->shader_by_hash) {
         (void)k;
@@ -10512,6 +10517,7 @@ std::size_t VulkanD3d9Backend::compiled_shader_count() const noexcept {
     return n;
 }
 std::size_t VulkanD3d9Backend::failed_shader_count() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
     std::size_t n = 0;
     for (const auto& [k, s] : impl_->shader_by_hash) {
         (void)k;
@@ -10519,10 +10525,94 @@ std::size_t VulkanD3d9Backend::failed_shader_count() const noexcept {
     }
     return n;
 }
-std::size_t VulkanD3d9Backend::cached_pipeline_count() const noexcept { return impl_->pipeline_cache_map.size(); }
-std::size_t VulkanD3d9Backend::cached_sampler_count() const noexcept { return impl_->sampler_cache.size(); }
-std::size_t VulkanD3d9Backend::cached_descriptor_set_count() const noexcept { return impl_->sampler_set_cache.size(); }
+std::size_t VulkanD3d9Backend::cached_pipeline_count() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    return impl_->pipeline_cache_map.size();
+}
+std::size_t VulkanD3d9Backend::cached_sampler_count() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    return impl_->sampler_cache.size();
+}
+std::size_t VulkanD3d9Backend::cached_descriptor_set_count() const noexcept {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    return impl_->sampler_set_cache.size();
+}
 const std::string& VulkanD3d9Backend::last_error() const noexcept { return impl_->last_error; }
+
+wse::recomp::D3d9DriverReport VulkanD3d9Backend::report_snapshot() const {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    return impl_->report;
+}
+
+std::string VulkanD3d9Backend::last_error_copy() const {
+    const std::lock_guard<std::mutex> lock(impl_->api_mutex);
+    return impl_->last_error;
+}
+
+float quantize_vulkan_sampler_lod_bias(float lod_bias, float max_lod_bias) noexcept {
+    if (!std::isfinite(lod_bias) || !std::isfinite(max_lod_bias) || max_lod_bias <= 0.0F) {
+        return 0.0F;
+    }
+    const float clamped = std::clamp(lod_bias, -max_lod_bias, max_lod_bias);
+    float q = std::round(clamped * 16.0F) / 16.0F;
+    // Stepping toward zero when rounding crosses `max_lod_bias` preserves both 1/16 quantization
+    // and VUID-VkSamplerCreateInfo-mipLodBias-01069 (`|mipLodBias| <= maxSamplerLodBias`).
+    if (std::fabs(q) > max_lod_bias) {
+        q = std::trunc(clamped * 16.0F) / 16.0F;
+    }
+    q = std::clamp(q, -max_lod_bias, max_lod_bias);
+    if (q == 0.0F) q = 0.0F;  // normalize -0.0f
+    return q;
+}
+
+void compute_d3d9_clear_rects(std::uint32_t target_w,
+                              std::uint32_t target_h,
+                              const wse::recomp::D3d9Viewport& viewport,
+                              bool scissor_enable,
+                              const wse::recomp::D3d9Rect& scissor,
+                              std::span<const wse::recomp::D3d9Rect> rects,
+                              std::vector<wse::recomp::D3d9Rect>& out_rects) {
+    out_rects.clear();
+    if (target_w == 0U || target_h == 0U) return;
+    const std::int32_t tw = static_cast<std::int32_t>(std::min<std::uint32_t>(target_w, INT32_MAX));
+    const std::int32_t th = static_cast<std::int32_t>(std::min<std::uint32_t>(target_h, INT32_MAX));
+    const std::uint32_t vpw = viewport.width != 0U ? viewport.width : target_w;
+    const std::uint32_t vph = viewport.height != 0U ? viewport.height : target_h;
+
+    std::int32_t clip_l = static_cast<std::int32_t>(std::min<std::uint32_t>(viewport.x, static_cast<std::uint32_t>(tw)));
+    std::int32_t clip_t = static_cast<std::int32_t>(std::min<std::uint32_t>(viewport.y, static_cast<std::uint32_t>(th)));
+    const std::uint64_t vp_r64 = static_cast<std::uint64_t>(viewport.x) + vpw;
+    const std::uint64_t vp_b64 = static_cast<std::uint64_t>(viewport.y) + vph;
+    std::int32_t clip_r = static_cast<std::int32_t>(std::min<std::uint64_t>(vp_r64, static_cast<std::uint64_t>(tw)));
+    std::int32_t clip_b = static_cast<std::int32_t>(std::min<std::uint64_t>(vp_b64, static_cast<std::uint64_t>(th)));
+
+    if (scissor_enable) {
+        const std::int32_t sl = std::clamp<std::int32_t>(scissor.left, 0, tw);
+        const std::int32_t st = std::clamp<std::int32_t>(scissor.top, 0, th);
+        const std::int32_t sr = std::clamp<std::int32_t>(scissor.right, sl, tw);
+        const std::int32_t sb = std::clamp<std::int32_t>(scissor.bottom, st, th);
+        clip_l = std::max(clip_l, sl);
+        clip_t = std::max(clip_t, st);
+        clip_r = std::min(clip_r, sr);
+        clip_b = std::min(clip_b, sb);
+    }
+    if (clip_r <= clip_l || clip_b <= clip_t) return;
+
+    if (rects.empty()) {
+        out_rects.push_back(D3d9Rect{clip_l, clip_t, clip_r, clip_b});
+        return;
+    }
+    out_rects.reserve(rects.size());
+    for (const D3d9Rect& rc : rects) {
+        const std::int32_t l = std::max(clip_l, rc.left);
+        const std::int32_t t = std::max(clip_t, rc.top);
+        const std::int32_t r = std::min(clip_r, rc.right);
+        const std::int32_t b = std::min(clip_b, rc.bottom);
+        if (r > l && b > t) {
+            out_rects.push_back(D3d9Rect{l, t, r, b});
+        }
+    }
+}
 
 const char* vulkan_backend_last_stage() noexcept {
     const char* s = g_vk_last_stage.load(std::memory_order_acquire);

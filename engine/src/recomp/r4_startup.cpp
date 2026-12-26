@@ -2256,7 +2256,8 @@ int run_startup(StartupOptions& o) {
     main_stack_top = s.gpr[4] + 8;  // prepare leaves rsp 8 below the aligned top
     g_crash_main_stack_top = main_stack_top;
     rt.attach(s);
-    teb::GuestThread& main_thread = process.create_thread(0, 0);
+    const auto main_stack_bottom = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stack.data()));
+    teb::GuestThread& main_thread = process.create_thread(main_stack_top, main_stack_bottom);
     teb::Process::attach(s, main_thread);
     out("\n-- TLS callbacks, DllMain, entry point --\n");
     if (!process.run_tls_callbacks(s, teb::kDllProcessAttach)) out("TLS callbacks failed\n");

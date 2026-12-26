@@ -72,6 +72,89 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Tracks physical/controller key codes that dismissed an in-game overlay on `ACTION_DOWN` so any
+ * subsequent key repeats and `ACTION_UP` are swallowed instead of leaking into Warband.
+ */
+internal class OverlayDismissKeyGuard {
+    private val swallowedKeyCodes = HashSet<Int>()
+
+    fun markDismissedByKey(effectiveKeyCode: Int) {
+        swallowedKeyCodes.add(effectiveKeyCode)
+    }
+
+    /**
+     * Returns true if this event belongs to a key that already dismissed an overlay and must be
+     * swallowed. Clears the entry once `ACTION_UP` (`down == false`) arrives.
+     */
+    fun shouldSwallow(effectiveKeyCode: Int, down: Boolean): Boolean {
+        if (!swallowedKeyCodes.contains(effectiveKeyCode)) return false
+        if (!down) {
+            swallowedKeyCodes.remove(effectiveKeyCode)
+        }
+        return true
+    }
+
+    fun clear() {
+        swallowedKeyCodes.clear()
+    }
+}
+
+/**
+ * Coordinates initial Vulkan surface sizing vs `SurfaceHolder.setFixedSize` on >1080p screens so
+ * the game thread does not start on a transient pre-resize or portrait surface before the capped
+ * fixed size takes effect.
+ */
+internal class RenderSurfaceStartCoordinator(
+    private val maxRenderLines: Int = NativeKeyboardMapper.MAX_RENDER_LINES
+) {
+    sealed class Decision {
+        data class SetFixedSizeAndWait(val width: Int, val height: Int) : Decision()
+        object WaitForFixedSize : Decision()
+        object WaitForDimensions : Decision()
+        object StartNow : Decision()
+    }
+
+    var renderSize: Pair<Int, Int>? = null
+        private set
+    var renderSizeChosen: Boolean = false
+        private set
+
+    fun onSurfaceCreated(viewW: Int, viewH: Int): Decision {
+        if (!renderSizeChosen) {
+            if (viewW <= 0 || viewH <= 0) {
+                return Decision.WaitForDimensions
+            }
+            renderSizeChosen = true
+            renderSize = NativeKeyboardMapper.cappedLandscapeRenderSize(viewW, viewH, maxRenderLines)
+            renderSize?.let { (w, h) ->
+                return Decision.SetFixedSizeAndWait(w, h)
+            }
+        }
+        return if (renderSize != null) Decision.WaitForFixedSize else Decision.StartNow
+    }
+
+    fun onSurfaceChanged(viewW: Int, viewH: Int, surfaceW: Int, surfaceH: Int): Decision {
+        if (surfaceW <= 0 || surfaceH <= 0) return Decision.WaitForDimensions
+        if (!renderSizeChosen) {
+            renderSizeChosen = true
+            val effW = if (viewW > 0) viewW else surfaceW
+            val effH = if (viewH > 0) viewH else surfaceH
+            renderSize = NativeKeyboardMapper.cappedLandscapeRenderSize(effW, effH, maxRenderLines)
+            renderSize?.let { (w, h) ->
+                if (surfaceW != w || surfaceH != h) {
+                    return Decision.SetFixedSizeAndWait(w, h)
+                }
+            }
+        }
+        val target = renderSize
+        if (target != null && (surfaceW != target.first || surfaceH != target.second)) {
+            return Decision.WaitForFixedSize
+        }
+        return Decision.StartNow
+    }
+}
+
 // Phase 5 R5a/R6 live Vulkan presentation & input window (`docs/RECOMP_PLAN.md` "R5", "R6").
 // Runs in its own isolated `:recomp` process so translated fixed-address game mappings and
 // experimental GPU drivers never affect the launcher process.
@@ -204,6 +287,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     // or window focus is lost, and composes international dead-key accents natively.
     private val pressedPhysicalKeys = HashMap<Int, NativeKeyboardMapper.KeyMapping>()
     private val deadKeyAccumulator = NativeKeyboardMapper.DeadKeyAccumulator()
+    private val overlayDismissKeyGuard = OverlayDismissKeyGuard()
 
     // Gamepad state snapshot for XInput 1.3 (D-pad keys and analog hat tracked separately).
     private var padKeyButtons = 0
@@ -559,7 +643,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     override fun onPause() {
         super.onPause()
         activityResumed = false
+        screenMenuOverlay?.cancelActiveF1Hold()
         releasePressedPhysicalKeys()
+        overlayDismissKeyGuard.clear()
+        resetGamepadState(push = true)
         releaseMousePointerCapture(releaseButtons = true)
         unregisterGyro()
         telemetryHandler.removeCallbacks(customIconsRefresher)
@@ -609,7 +696,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                 surfaceView.post { syncSurfaceAndFocusAfterWindowChange() }
             }
         } else {
+            screenMenuOverlay?.cancelActiveF1Hold()
             releasePressedPhysicalKeys()
+            overlayDismissKeyGuard.clear()
+            resetGamepadState(push = true)
             releaseMousePointerCapture(releaseButtons = true)
             if (started.get() && R4Native.loadError == null) {
                 R4Native.nativeReleaseInput()
@@ -619,7 +709,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        screenMenuOverlay?.cancelActiveF1Hold()
         releasePressedPhysicalKeys()
+        overlayDismissKeyGuard.clear()
+        resetGamepadState(push = true)
         releaseMousePointerCapture(releaseButtons = true)
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeReleaseInput()
@@ -652,28 +745,60 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
 
     // Screens taller than MAX_RENDER_LINES (QHD phones) get a surface of that height at the
     // view's shape, which the display scales up at no GPU cost, so the game draws ~44% fewer
-    // pixels there. The game starts once the surface has that size (`surfaceChanged`).
-    private var renderSize: Pair<Int, Int>? = null
-    private var renderSizeChosen = false
+    // pixels there. The game starts once the surface reaches that size (or after a short fallback
+    // timeout if an OEM ignores `setFixedSize`).
+    private val surfaceStartCoordinator = RenderSurfaceStartCoordinator(MAX_RENDER_LINES)
+    private var pendingFixedSizeStart: Runnable? = null
 
-    private fun cappedRenderSize(viewW: Int, viewH: Int): Pair<Int, Int>? =
-        NativeKeyboardMapper.cappedLandscapeRenderSize(viewW, viewH, MAX_RENDER_LINES)
+    private fun cancelPendingFixedSizeStart() {
+        pendingFixedSizeStart?.let { telemetryHandler.removeCallbacks(it) }
+        pendingFixedSizeStart = null
+    }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        if (R4Native.loadError == null && !renderSizeChosen && surfaceView.width > 0 && surfaceView.height > 0) {
-            renderSizeChosen = true
-            renderSize = cappedRenderSize(surfaceView.width, surfaceView.height)
-            renderSize?.let { (w, h) ->
-                holder.setFixedSize(w, h)
-                return
+    private fun scheduleFixedSizeStartFallback(holder: SurfaceHolder) {
+        if (pendingFixedSizeStart != null || started.get()) return
+        val r = Runnable {
+            pendingFixedSizeStart = null
+            if (isFinishing || isDestroyed || started.get()) return@Runnable
+            val surface = holder.surface
+            if (surface != null && surface.isValid && started.compareAndSet(false, true)) {
+                applyDisplayFrameRateIfOptedIn(surface)
+                startGameThread(surface)
             }
         }
+        pendingFixedSizeStart = r
+        telemetryHandler.postDelayed(r, FIXED_SIZE_START_FALLBACK_MS)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
         val surface = holder.surface
-        applyDisplayFrameRateIfOptedIn(surface)
-        if (started.compareAndSet(false, true)) {
-            startGameThread(surface)
-        } else if (R4Native.loadError == null) {
+        if (R4Native.loadError != null) {
+            if (started.compareAndSet(false, true)) {
+                startGameThread(surface)
+            }
+            return
+        }
+        if (started.get()) {
+            applyDisplayFrameRateIfOptedIn(surface)
             R4Native.nativeSetSurface(surface)
+            return
+        }
+        when (val decision = surfaceStartCoordinator.onSurfaceCreated(surfaceView.width, surfaceView.height)) {
+            is RenderSurfaceStartCoordinator.Decision.SetFixedSizeAndWait -> {
+                holder.setFixedSize(decision.width, decision.height)
+                scheduleFixedSizeStartFallback(holder)
+            }
+            RenderSurfaceStartCoordinator.Decision.WaitForFixedSize,
+            RenderSurfaceStartCoordinator.Decision.WaitForDimensions -> {
+                scheduleFixedSizeStartFallback(holder)
+            }
+            RenderSurfaceStartCoordinator.Decision.StartNow -> {
+                cancelPendingFixedSizeStart()
+                applyDisplayFrameRateIfOptedIn(surface)
+                if (started.compareAndSet(false, true)) {
+                    startGameThread(surface)
+                }
+            }
         }
     }
 
@@ -684,16 +809,31 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             val viewW = surfaceView.width.takeIf { it > 0 } ?: width
             val viewH = surfaceView.height.takeIf { it > 0 } ?: height
             R4Native.nativeSetSurfaceSize(viewW, viewH)
-            // A capped surface starts the game here, whatever size the system finally gave it.
-            if (renderSize != null && started.compareAndSet(false, true)) {
-                startGameThread(holder.surface)
-            } else if (started.get()) {
+            if (started.get()) {
                 R4Native.nativeSetSurface(holder.surface)
+                return
+            }
+            when (val decision = surfaceStartCoordinator.onSurfaceChanged(viewW, viewH, width, height)) {
+                is RenderSurfaceStartCoordinator.Decision.SetFixedSizeAndWait -> {
+                    holder.setFixedSize(decision.width, decision.height)
+                    scheduleFixedSizeStartFallback(holder)
+                }
+                RenderSurfaceStartCoordinator.Decision.WaitForFixedSize,
+                RenderSurfaceStartCoordinator.Decision.WaitForDimensions -> {
+                    scheduleFixedSizeStartFallback(holder)
+                }
+                RenderSurfaceStartCoordinator.Decision.StartNow -> {
+                    cancelPendingFixedSizeStart()
+                    if (started.compareAndSet(false, true)) {
+                        startGameThread(holder.surface)
+                    }
+                }
             }
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        cancelPendingFixedSizeStart()
         if (started.get() && R4Native.loadError == null) {
             R4Native.nativeSetSurface(null)
         }
@@ -798,10 +938,20 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         telemetryHandler.removeCallbacksAndMessages(null)
+        cancelPendingFixedSizeStart()
+        dismissModKeysBanner()
+        controlsEditorDialog?.dismiss()
+        controlsEditorDialog = null
+        quickOptionsOverlay?.dismiss(notifyDismissed = false)
+        quickOptionsOverlay = null
+        keyboardOverlay?.dismiss(notifyDismissed = false)
+        keyboardOverlay = null
+        screenMenuOverlay?.destroy()
+        screenMenuOverlay = null
         inputManager?.unregisterInputDeviceListener(this)
         unregisterGyro()
+        super.onDestroy()
         if (R4Native.loadError == null) {
             try {
                 R4Native.nativeFinishReport()
@@ -809,8 +959,11 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
         }
         GameKeepAliveService.stop(this)
-        // End the isolated `:recomp` process so the next run starts with clean fixed-address maps.
-        Process.killProcess(Process.myPid())
+        // End the isolated `:recomp` process after `onDestroy()` returns so ActivityManagerService
+        // receives `activityDestroyed` and `GameKeepAliveService.stop` cleanly.
+        Handler(Looper.getMainLooper()).postDelayed({
+            Process.killProcess(Process.myPid())
+        }, 50L)
     }
 
     // ---- Multi-touch, Mouse, Keyboard & Gamepad Input ----
@@ -976,7 +1129,12 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
         if (cursorVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // The cursor came back: deliver this event's clicks and wheel first, then hand off cleanly.
-            releaseMousePointerCapture(releaseButtons = true, restorePointer = false)
+            // Keep actively pressed buttons down so DirectInput polling observes the click rather
+            // than a 0ms press+release; the subsequent uncaptured release clears them.
+            releaseMousePointerCapture(
+                releaseButtons = (effectiveButtonState == 0),
+                restorePointer = false
+            )
         }
         return true
     }
@@ -1058,14 +1216,29 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         pressedPhysicalKeys.clear()
     }
 
+    private fun resetGamepadState(push: Boolean = true) {
+        val hadNonZero = (padKeyButtons or padHatButtons or padLt or padRt or padLx or padLy or padRx or padRy) != 0
+        padKeyButtons = 0
+        padHatButtons = 0
+        padLt = 0
+        padRt = 0
+        padLx = 0
+        padLy = 0
+        padRx = 0
+        padRy = 0
+        if (push && hadNonZero && padConnected && started.get() && R4Native.loadError == null) {
+            pushGamepadState()
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!started.get() || R4Native.loadError != null) return super.dispatchKeyEvent(event)
-        if (keyboardOverlay?.isShowing == true && event.keyCode != KeyEvent.KEYCODE_BACK) {
-            return super.dispatchKeyEvent(event)
-        }
         // Some Bluetooth keyboards / IMEs emit ACTION_MULTIPLE with a UTF-8 characters string.
         if (event.action == KeyEvent.ACTION_MULTIPLE) {
+            if (keyboardOverlay?.isShowing == true) {
+                return super.dispatchKeyEvent(event)
+            }
             val chars = event.characters
             if (!chars.isNullOrEmpty() && quickOptionsOverlay?.isShowing != true) {
                 deadKeyAccumulator.reset()
@@ -1078,22 +1251,43 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) {
             return super.dispatchKeyEvent(event)
         }
+        // Normalize OEM/Bluetooth keyboards that send Linux KEY_ESC (scanCode=1) as KEYCODE_BACK.
+        val isHardwareEscAsBack = event.keyCode == KeyEvent.KEYCODE_BACK &&
+            event.scanCode == NativeKeyboardMapper.LINUX_SCANCODE_ESC
+        val effectiveKeyCode = if (isHardwareEscAsBack) KeyEvent.KEYCODE_ESCAPE else event.keyCode
+
+        // Swallow repeats and ACTION_UP of keys that already dismissed an overlay on ACTION_DOWN so
+        // they cannot leak into Warband immediately after the overlay closes.
+        if (overlayDismissKeyGuard.shouldSwallow(effectiveKeyCode, down)) {
+            return true
+        }
         // Prevent right-click mouse button synthesized KEYCODE_BACK from opening Launcher Options.
         if (event.keyCode == KeyEvent.KEYCODE_BACK &&
             CapturedPointerTracker.isMouseKeySource(event.source)
         ) {
             return true
         }
+        if (keyboardOverlay?.isShowing == true) {
+            if (effectiveKeyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (down && event.repeatCount == 0) {
+                    overlayDismissKeyGuard.markDismissedByKey(effectiveKeyCode)
+                    keyboardOverlay?.dismiss()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
         if (quickOptionsOverlay?.isShowing == true) {
-            val isPlainF11 = event.keyCode == KeyEvent.KEYCODE_F11 &&
+            val isPlainF11 = effectiveKeyCode == KeyEvent.KEYCODE_F11 &&
                 !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
+            if (effectiveKeyCode == KeyEvent.KEYCODE_ESCAPE ||
                 isPlainF11 ||
                 event.keyCode == KeyEvent.KEYCODE_BUTTON_B ||
                 event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
                 event.keyCode == KeyEvent.KEYCODE_BACK
             ) {
                 if (down && event.repeatCount == 0) {
+                    overlayDismissKeyGuard.markDismissedByKey(effectiveKeyCode)
                     quickOptionsOverlay?.dismiss()
                 }
                 return true
@@ -1107,10 +1301,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             }
             return super.dispatchKeyEvent(event)
         }
-        // Normalize OEM/Bluetooth keyboards that send Linux KEY_ESC (scanCode=1) as KEYCODE_BACK.
-        val isHardwareEscAsBack = event.keyCode == KeyEvent.KEYCODE_BACK &&
-            event.scanCode == NativeKeyboardMapper.LINUX_SCANCODE_ESC
-        val effectiveKeyCode = if (isHardwareEscAsBack) KeyEvent.KEYCODE_ESCAPE else event.keyCode
 
         // Physical keyboard shortcut for Launcher Quick Options: Shift+Esc or plain F11
         // (plain Esc and Ctrl+F11 Edit Mode Stop Time go straight to Warband like on PC!).
@@ -1255,12 +1445,10 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         ) {
             return true
         }
-        if (joystick && started.get() && R4Native.loadError == null &&
-            (padLx or padLy or padRx or padRy or padLt or padRt) != 0
-        ) {
-            // A menu of the app is open: the game's character must not keep walking.
-            padLx = 0; padLy = 0; padRx = 0; padRy = 0; padLt = 0; padRt = 0
-            pushGamepadState()
+        if (joystick && started.get() && R4Native.loadError == null) {
+            // A menu of the app is open: release sticks, triggers, and buttons so the character
+            // cannot keep walking or holding an action.
+            resetGamepadState(push = true)
         }
         return super.dispatchGenericMotionEvent(event)
     }
@@ -1362,6 +1550,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             releasePressedPhysicalKeys()
+            resetGamepadState(push = true)
             releaseMousePointerCapture(releaseButtons = true)
             quickOptionsOverlay?.dismiss(notifyDismissed = false)
             if (keyboardOverlay?.isShowing == true) return@runOnUiThread
@@ -1392,6 +1581,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             releasePressedPhysicalKeys()
+            resetGamepadState(push = true)
             releaseMousePointerCapture(releaseButtons = true)
             keyboardOverlay?.dismiss()
             if (quickOptionsOverlay?.isShowing == true) return@runOnUiThread
@@ -1443,10 +1633,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     set(value) {
                         this@RecompGameActivity.menuSelectionMode = MenuSelectionMode.clamp(value)
                         this@RecompGameActivity.screenMenuOverlay?.setMode(this@RecompGameActivity.menuSelectionMode)
-                        getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
-                            .edit()
-                            .putInt("menu_selection_mode", this@RecompGameActivity.menuSelectionMode)
-                            .apply()
                     }
                 override var gamepadSensitivity: Float
                     get() = this@RecompGameActivity.gamepadSensitivity
@@ -1482,11 +1668,9 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     }
                 }
                 override fun onFpsOverlayChanged(show: Boolean) {
+                    this@RecompGameActivity.showFpsOverlay = show
                     hudPill.visibility = if (show) View.VISIBLE else View.GONE
-                    getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("show_fps_overlay", show)
-                        .apply()
+                    updateActivityResult()
                 }
                 override fun onFpsCompactChanged(compact: Boolean) {
                     fpsPillCompact = compact
@@ -1558,6 +1742,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             if (isFinishing || isDestroyed || controlsEditorDialog != null) return@runOnUiThread
             dismissModKeysBanner()
             releasePressedPhysicalKeys()
+            resetGamepadState(push = true)
             releaseMousePointerCapture(releaseButtons = true)
             keyboardOverlay?.dismiss()
             quickOptionsOverlay?.dismiss(notifyDismissed = false)
@@ -1722,11 +1907,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             hapticWhenDealing = sp.getBoolean("hapticWhenDealing", true),
             hapticStrength = sp.getInt("hapticStrength", 60).coerceIn(10, 100),
             menuSelectionMode = MenuSelectionMode.clamp(
-                intent.getIntExtra(
-                    EXTRA_MENU_SELECTION_MODE,
-                    getSharedPreferences("wse2_launcher", Context.MODE_PRIVATE)
-                        .getInt("menu_selection_mode", MenuSelectionMode.PANEL)
-                )
+                intent.getIntExtra(EXTRA_MENU_SELECTION_MODE, MenuSelectionMode.PANEL)
             )
         )
         val c = ModuleProfileStore.loadControlsPrefs(filesDir, activeModule, fallbackControls)
@@ -2124,6 +2305,13 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         }
     }
 
+    private fun updateActivityResult() {
+        setResult(
+            RESULT_OK,
+            Intent().putExtra(EXTRA_SHOW_FPS_OVERLAY, showFpsOverlay)
+        )
+    }
+
     private fun exitAndFinish() {
         if (!finishing.compareAndSet(false, true)) return
         if (R4Native.loadError == null) {
@@ -2132,7 +2320,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
             } catch (_: Throwable) {
             }
         }
-        setResult(RESULT_OK)
+        updateActivityResult()
         finish()
     }
 
@@ -2250,7 +2438,8 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
                     if (line.isBlank()) continue
                     val parts = line.split('\t')
                     if (parts.size < 5) continue
-                    val bmp = bitmaps[parts[0]] ?: continue
+                    val rawId = parts[0]
+                    val bmp = bitmaps[rawId] ?: bitmaps[rawId.replace(SANITIZE_ICON_ID_RE, "_")] ?: continue
                     val cx = parts[1].toFloatOrNull() ?: continue
                     val cy = parts[2].toFloatOrNull() ?: continue
                     val r = parts[3].toFloatOrNull() ?: continue
@@ -2330,6 +2519,7 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_SHADER_CACHE_DIR = "wse.recomp.shader_cache_dir"
         const val EXTRA_MAX_TEXTURE_SIZE = "wse.recomp.max_texture_size"
         private const val MAX_RENDER_LINES = 1080
+        private const val FIXED_SIZE_START_FALLBACK_MS = 250L
         private const val REQUEST_PICK_BUTTON_ICON = 4101
         const val EXTRA_SHARPNESS = "wse.recomp.sharpness"
         const val EXTRA_FXAA = "wse.recomp.fxaa"
@@ -2341,5 +2531,6 @@ class RecompGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         const val EXTRA_PRESENT_MODE = "wse.recomp.present_mode"
         const val EXTRA_MENU_SELECTION_MODE = "wse.recomp.menu_selection_mode"
         private val PREP_PROGRESS_RE = Regex("""(\d+)\s+of\s+(\d+)""")
+        private val SANITIZE_ICON_ID_RE = Regex("[^A-Za-z0-9_-]")
     }
 }

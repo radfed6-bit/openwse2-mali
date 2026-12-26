@@ -153,13 +153,19 @@ object ModuleProfileStore {
         return writeAtomicText(File(dir, CONTROLS_PREFS_FILE), obj.toString(2))
     }
 
+    fun hasControlsPrefs(filesDir: File, moduleName: String): Boolean {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
+        return File(UserStorage.moduleProfileDir(filesDir, moduleName), CONTROLS_PREFS_FILE).isFile
+    }
+
     fun buttonIconsDir(filesDir: File, moduleName: String): File =
         File(UserStorage.moduleProfileDir(filesDir, moduleName), "icons")
 
-    fun buttonIconFile(filesDir: File, moduleName: String, buttonId: String): File {
-        val safe = buttonId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "btn" }
-        return File(buttonIconsDir(filesDir, moduleName), "$safe.png")
-    }
+    fun sanitizedButtonIconKey(buttonId: String): String =
+        buttonId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "btn" }
+
+    fun buttonIconFile(filesDir: File, moduleName: String, buttonId: String): File =
+        File(buttonIconsDir(filesDir, moduleName), "${sanitizedButtonIconKey(buttonId)}.png")
 
     fun deleteButtonIcon(filesDir: File, moduleName: String, buttonId: String): Boolean {
         val f = buttonIconFile(filesDir, moduleName, buttonId)

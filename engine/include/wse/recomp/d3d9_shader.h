@@ -82,6 +82,7 @@ struct Shader {
     // The registers of the constant array a relative access reads (a skinned shader's bones), from
     // the CTAB: [rel_lo, rel_hi), empty when unknown. `rel_base_min`: lowest base register of one.
     std::uint32_t rel_lo = 0U, rel_hi = 0U, rel_base_min = 256U;
+    std::vector<std::uint32_t> rel_bases;
     bool uses_int_c = false;         // true if any u.i[] register is read
     bool uses_bool_c = false;        // true if any u.b[] register is read
     // Specialization constants the backend sets per draw (see `emit`):
@@ -247,9 +248,8 @@ private:
         float f = 0;
         std::memcpy(&f, &bits, 4);
         char buf[48];
-        if (f != f) return "(0.0/0.0)";
-        if (f > 3.4e38F) return "(1.0/0.0)";
-        if (f < -3.4e38F) return "(-1.0/0.0)";
+        if (std::isnan(f)) return "(0.0/0.0)";
+        if (std::isinf(f)) return f > 0.0F ? "(1.0/0.0)" : "(-1.0/0.0)";
         std::snprintf(buf, sizeof(buf), "%.9g", static_cast<double>(f));
         std::string s(buf);
         if (s.find_first_of(".eE") == std::string::npos) s += ".0";
@@ -315,10 +315,14 @@ private:
             if (p.relative) {
                 s_.uses_rel_c = true;
                 s_.max_c_reg = 256U;
-                s_.rel_base_min = std::min<std::uint32_t>(s_.rel_base_min, base + p.num);
-                s_.max_c_reg_named = std::max(s_.max_c_reg_named, std::min<std::uint32_t>(256U, base + p.num + 1U));
+                const std::uint32_t rbase = base + p.num;
+                s_.rel_base_min = std::min<std::uint32_t>(s_.rel_base_min, rbase);
+                if (std::find(s_.rel_bases.begin(), s_.rel_bases.end(), rbase) == s_.rel_bases.end()) {
+                    s_.rel_bases.push_back(rbase);
+                }
+                s_.max_c_reg_named = std::max(s_.max_c_reg_named, std::min<std::uint32_t>(256U, rbase + 1U));
                 const std::string idx = p.rel_type == kLoop ? loop_name() : "a0." + std::string(1, kComp[p.rel_comp]);
-                return "u.c[clamp(" + idx + " + " + std::to_string(base + p.num) + ", 0, 255)]";
+                return "u.c[clamp(" + idx + " + " + std::to_string(rbase) + ", 0, 255)]";
             }
             if (base + p.num < 256 && !defs_[base + p.num].empty()) return defs_[base + p.num];
             if (base + p.num < 256) {
@@ -992,6 +996,19 @@ inline void bound_relative_constants(std::span<const std::uint8_t> bytes, Shader
             out.rel_hi = std::min<std::uint32_t>(256U, hi);
         }
     }
+    if (out.rel_bases.empty()) return;
+    for (const std::uint32_t rbase : out.rel_bases) {
+        bool covered = false;
+        for (const CtabEntry& e : ctab.entries) {
+            if (e.reg_set != 2U) continue;
+            const std::uint32_t lo = e.reg_index, hi = std::uint32_t{e.reg_index} + e.reg_count;
+            if (rbase >= lo && rbase < hi) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) return;
+    }
     out.max_c_reg = std::min<std::uint32_t>(256U, end);
     // Only `max_c_reg` registers are uploaded: a relative index past them must stay inside, not
     // read what an earlier draw left in the ring (D3D9 would read the device's register there).
@@ -1173,7 +1190,7 @@ inline void eval_preshader(const Preshader& ps,
         if (opnd.indexed) {
             idx += preshader_to_i32(read_raw(opnd.idx_type, opnd.idx_num));
         }
-        return idx < 0 ? 0xFFFFFFFFU : static_cast<std::uint32_t>(idx);
+        return (idx < 0 || idx > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : static_cast<std::uint32_t>(idx);
     };
     auto rd = [&](const PreshaderOperand& opnd, std::uint32_t lane) -> float {
         const std::uint32_t idx = resolve_idx(opnd, lane);

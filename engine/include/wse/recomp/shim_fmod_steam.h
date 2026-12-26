@@ -291,6 +291,7 @@ public:
                 init_channel_pool_locked(max_channels_);
                 sounds_.clear();
                 pending_end_callbacks_.clear();
+                retired_callbacks_.clear();
             }
             win64_return(s, kFmodOk);
         });
@@ -300,6 +301,7 @@ public:
                 init_channel_pool_locked(max_channels_);
                 sounds_.clear();
                 pending_end_callbacks_.clear();
+                retired_callbacks_.clear();
             }
             win64_return(s, kFmodOk);
         });
@@ -377,6 +379,16 @@ public:
             for (const PendingCallback& cb : cbs) {
                 if (cb.fn_va != 0 && cb.channel != 0) {
                     (void)rt_.call_guest(s, cb.fn_va, {cb.channel, kFmodCallbackTypeEnd, 0, 0});
+                }
+                {
+                    const std::lock_guard<std::mutex> lock(m_);
+                    retired_callbacks_.erase(cb.channel);
+                    if (Channel* c = resolve_channel_locked(cb.channel)) {
+                        c->pending_end_callback = false;
+                    }
+                }
+                if (s.unwind_rsp != 0) {
+                    return;
                 }
             }
             win64_return(s, kFmodOk);
@@ -692,23 +704,37 @@ public:
         });
         fmod("?setUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAX@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
-            Channel* c = resolve_channel_locked(win64_arg(s, 0));
-            if (c == nullptr) {
-                win64_return(s, kFmodErrInvalidHandle);
+            const std::uint64_t handle = win64_arg(s, 0);
+            const std::uint64_t val = win64_arg(s, 1);
+            if (Channel* c = resolve_channel_locked(handle)) {
+                c->user = val;
+                if (const auto rit = retired_callbacks_.find(handle); rit != retired_callbacks_.end()) {
+                    rit->second.user = val;
+                }
+                win64_return(s, kFmodOk);
                 return;
             }
-            c->user = win64_arg(s, 1);
-            win64_return(s, kFmodOk);
+            if (const auto rit = retired_callbacks_.find(handle); rit != retired_callbacks_.end()) {
+                rit->second.user = val;
+                win64_return(s, kFmodOk);
+                return;
+            }
+            win64_return(s, kFmodErrInvalidHandle);
         });
         fmod("?getUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
-            Channel* c = resolve_channel_locked(win64_arg(s, 0));
-            if (c == nullptr) {
-                win64_return(s, kFmodErrInvalidHandle);
+            const std::uint64_t handle = win64_arg(s, 0);
+            if (Channel* c = resolve_channel_locked(handle)) {
+                if (win64_arg(s, 1) != 0) crt_detail::put<std::uint64_t>(win64_arg(s, 1), c->user);
+                win64_return(s, kFmodOk);
                 return;
             }
-            if (win64_arg(s, 1) != 0) crt_detail::put<std::uint64_t>(win64_arg(s, 1), c->user);
-            win64_return(s, kFmodOk);
+            if (const auto rit = retired_callbacks_.find(handle); rit != retired_callbacks_.end()) {
+                if (win64_arg(s, 1) != 0) crt_detail::put<std::uint64_t>(win64_arg(s, 1), rit->second.user);
+                win64_return(s, kFmodOk);
+                return;
+            }
+            win64_return(s, kFmodErrInvalidHandle);
         });
         fmod("?getCurrentSound@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVSound@2@@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
@@ -724,13 +750,18 @@ public:
         });
         fmod("?getIndex@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
-            Channel* c = resolve_channel_locked(win64_arg(s, 0));
-            if (c == nullptr) {
-                win64_return(s, kFmodErrInvalidHandle);
+            const std::uint64_t handle = win64_arg(s, 0);
+            if (Channel* c = resolve_channel_locked(handle)) {
+                if (win64_arg(s, 1) != 0) crt_detail::put<std::int32_t>(win64_arg(s, 1), c->index);
+                win64_return(s, kFmodOk);
                 return;
             }
-            if (win64_arg(s, 1) != 0) crt_detail::put<std::int32_t>(win64_arg(s, 1), c->index);
-            win64_return(s, kFmodOk);
+            if (const auto rit = retired_callbacks_.find(handle); rit != retired_callbacks_.end()) {
+                if (win64_arg(s, 1) != 0) crt_detail::put<std::int32_t>(win64_arg(s, 1), rit->second.index);
+                win64_return(s, kFmodOk);
+                return;
+            }
+            win64_return(s, kFmodErrInvalidHandle);
         });
         fmod("?setMode@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@I@Z", [this](CpuState& s) {
             const std::lock_guard<std::mutex> lock(m_);
@@ -739,7 +770,7 @@ public:
                 win64_return(s, kFmodErrInvalidHandle);
                 return;
             }
-            c->mode = static_cast<std::uint32_t>(win64_arg(s, 1));
+            c->mode = merge_channel_mode(c->mode, static_cast<std::uint32_t>(win64_arg(s, 1)));
             win64_return(s, kFmodOk);
         });
         fmod("?getMode@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAI@Z", [this](CpuState& s) {
@@ -876,6 +907,7 @@ private:
         std::uint64_t generation = 0;
         bool playing = false;
         bool paused = false;
+        bool pending_end_callback = false;
         bool has_3d_pos = false;
         bool haptic_fired = false;
         wse::core::WseVec4 position{};
@@ -897,6 +929,31 @@ private:
         std::uint64_t channel = 0;
         std::uint64_t fn_va = 0;
     };
+
+    struct RetiredChannel {
+        std::uint64_t user = 0;
+        std::int32_t index = 0;
+    };
+
+    static std::uint32_t merge_channel_mode(std::uint32_t cur, std::uint32_t req) noexcept {
+        constexpr std::uint32_t kLoopMask = kFmodLoopOff | kFmodLoopNormal | kFmodLoopBidi;
+        constexpr std::uint32_t kDimMask = kFmod2D | kFmod3D;
+        constexpr std::uint32_t kRelMask = kFmod3DHeadRelative | 0x00080000U;  // FMOD_3D_WORLDRELATIVE
+        constexpr std::uint32_t kRolloffMask = 0x00100000U | kFmod3DLinearRolloff | 0x00400000U | 0x04000000U;
+        std::uint32_t next = cur;
+        if ((req & kLoopMask) != 0U) {
+            next = (next & ~kLoopMask) | (req & kLoopMask);
+        }
+        if ((req & kRelMask) != 0U) {
+            next = (next & ~kRelMask) | (req & kRelMask);
+        }
+        if ((req & kRolloffMask) != 0U) {
+            next = (next & ~kRolloffMask) | (req & kRolloffMask);
+        }
+        // Preserve 2D/3D bits (Channel::setMode cannot switch 2D <-> 3D) and keep orthogonal flags.
+        next |= req & ~(kLoopMask | kDimMask | kRelMask | kRolloffMask);
+        return next;
+    }
 
     static std::uint64_t make_channel_handle(std::size_t slot_idx, std::uint64_t gen) noexcept {
         return kChannelHandleTag | ((gen & 0x0000FFFFFFFFULL) << 16U) |
@@ -1311,11 +1368,20 @@ private:
             }
 
             if (slot == nullptr) {
-                // Find an idle slot first.
+                // Find an idle slot without a pending END callback first.
                 for (auto& c : channels_) {
-                    if (!c.playing) {
+                    if (!c.playing && !c.pending_end_callback) {
                         slot = &c;
                         break;
+                    }
+                }
+                // Fall back to any idle slot (retired_callbacks_ keeps userdata/index valid until update()).
+                if (slot == nullptr) {
+                    for (auto& c : channels_) {
+                        if (!c.playing) {
+                            slot = &c;
+                            break;
+                        }
                     }
                 }
                 // All slots busy: evict lowest-priority (highest numeric priority), oldest channel.
@@ -1434,6 +1500,8 @@ private:
         c.stream_buf_frames = 0U;
         c.stream_buf_cursor = 0.0;
         if (was_playing && fire_callback && cb_va != 0) {
+            c.pending_end_callback = true;
+            retired_callbacks_[handle] = RetiredChannel{c.user, c.index};
             pending_end_callbacks_.push_back(PendingCallback{handle, cb_va});
         }
     }
@@ -1947,6 +2015,7 @@ private:
     std::map<std::uint64_t, std::shared_ptr<Sound>> sounds_;
     std::vector<Channel> channels_;
     std::vector<PendingCallback> pending_end_callbacks_;
+    std::map<std::uint64_t, RetiredChannel> retired_callbacks_;
     std::vector<float> pump_buf_;
     std::uint64_t next_handle_ = 0x7F000000U;
     std::uint64_t generation_ = 0U;

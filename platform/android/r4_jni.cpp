@@ -11,6 +11,7 @@
 #include <dlfcn.h>
 #include <malloc.h>
 #include <jni.h>
+#include <pthread.h>
 #include <sys/auxv.h>
 #include <sys/resource.h>
 #include <signal.h>
@@ -92,21 +93,62 @@ using wse::platform::android_jni::utf8_to_jstring;
 
 constexpr const char* kTag = "WSE2-R4";
 
+// Ensures any native thread attached to ART's JVM via `AttachCurrentThread` is automatically
+// detached when the thread exits (preventing ART SIGABRT "Native thread exited without detaching").
+pthread_key_t g_jni_detach_key{};
+std::once_flag g_jni_detach_key_once;
+
+void jni_thread_detach_dtor(void* vm_ptr) {
+    if (auto* vm = static_cast<JavaVM*>(vm_ptr); vm != nullptr) {
+        (void)vm->DetachCurrentThread();
+    }
+}
+
+[[nodiscard]] JNIEnv* attach_current_thread_auto_detach(JavaVM* vm) noexcept {
+    if (vm == nullptr) return nullptr;
+    void* raw = nullptr;
+    const jint st = vm->GetEnv(&raw, JNI_VERSION_1_6);
+    if (st == JNI_OK && raw != nullptr) return static_cast<JNIEnv*>(raw);
+    if (st != JNI_EDETACHED) return nullptr;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) return nullptr;
+    std::call_once(g_jni_detach_key_once, [] {
+        (void)::pthread_key_create(&g_jni_detach_key, jni_thread_detach_dtor);
+    });
+    (void)::pthread_setspecific(g_jni_detach_key, vm);
+    return env;
+}
+
 // The install folder through `WseSafBridge`'s instance methods, from any thread: each call gets
-// the calling thread's JNIEnv, attaching it to the JVM the first time (guest threads are host
-// threads; the run ends the process, so none is detached). Read-only: the run never writes the
-// install (writes go to the writable layer). Callers serialize (`LockedVfs`).
+// the calling thread's JNIEnv, attaching it to the JVM the first time and auto-detaching on exit.
+// Read-only: the run never writes the install (writes go to the writable layer). Callers serialize (`LockedVfs`).
 class ThreadJniSafBackend final : public wse::platform::SafTreeBackend {
 public:
     ThreadJniSafBackend(JavaVM* vm, JNIEnv* env, jobject bridge) : vm_(vm) {
+        if (env == nullptr || bridge == nullptr) return;
         bridge_ = env->NewGlobalRef(bridge);
+        if (clear_if_exception(env) || bridge_ == nullptr) {
+            bridge_ = nullptr;
+            return;
+        }
         jclass cls = env->GetObjectClass(bridge);
+        if (clear_if_exception(env) || cls == nullptr) return;
         mid_root_ = env->GetMethodID(cls, "rootDocumentId", "()Ljava/lang/String;");
-        mid_list_ = env->GetMethodID(cls, "listChildren", "(Ljava/lang/String;)[Ljava/lang/String;");
-        mid_read_ = env->GetMethodID(cls, "readDocument", "(Ljava/lang/String;)[B");
-        if (clear_if_exception(env)) mid_root_ = mid_list_ = mid_read_ = nullptr;
-        mid_open_fd_ = env->GetMethodID(cls, "openDocumentFd", "(Ljava/lang/String;)I");
-        if (clear_if_exception(env)) mid_open_fd_ = nullptr;  // older bridge: read through Java
+        if (clear_if_exception(env)) mid_root_ = nullptr;
+        if (mid_root_ != nullptr) {
+            mid_list_ = env->GetMethodID(cls, "listChildren", "(Ljava/lang/String;)[Ljava/lang/String;");
+            if (clear_if_exception(env)) mid_list_ = nullptr;
+        }
+        if (mid_list_ != nullptr) {
+            mid_read_ = env->GetMethodID(cls, "readDocument", "(Ljava/lang/String;)[B");
+            if (clear_if_exception(env)) mid_read_ = nullptr;
+        }
+        if (mid_root_ == nullptr || mid_list_ == nullptr || mid_read_ == nullptr) {
+            mid_root_ = mid_list_ = mid_read_ = nullptr;
+        } else {
+            mid_open_fd_ = env->GetMethodID(cls, "openDocumentFd", "(Ljava/lang/String;)I");
+            if (clear_if_exception(env)) mid_open_fd_ = nullptr;  // older bridge: read through Java
+        }
         env->DeleteLocalRef(cls);
     }
     ThreadJniSafBackend(const ThreadJniSafBackend&) = delete;
@@ -208,10 +250,7 @@ public:
 
 private:
     [[nodiscard]] JNIEnv* this_env() const {
-        void* raw = nullptr;
-        if (vm_->GetEnv(&raw, JNI_VERSION_1_6) == JNI_OK && raw != nullptr) return static_cast<JNIEnv*>(raw);
-        JNIEnv* env = nullptr;
-        return vm_->AttachCurrentThread(&env, nullptr) == JNI_OK ? env : nullptr;
+        return attach_current_thread_auto_detach(vm_);
     }
 
     JavaVM* vm_ = nullptr;
@@ -423,12 +462,7 @@ public:
 
 private:
     [[nodiscard]] JNIEnv* attach_env() const {
-        JNIEnv* env = nullptr;
-        void* raw = nullptr;
-        if (vm_->GetEnv(&raw, JNI_VERSION_1_6) == JNI_OK && raw != nullptr) {
-            return static_cast<JNIEnv*>(raw);
-        }
-        return (vm_->AttachCurrentThread(&env, nullptr) == JNI_OK) ? env : nullptr;
+        return attach_current_thread_auto_detach(vm_);
     }
 
     JavaVM* vm_ = nullptr;
@@ -1576,6 +1610,7 @@ void start_memory_logger() {
     }).detach();
 }
 ANativeWindow* g_pending_window = nullptr;
+std::uint64_t g_surface_seq = 0U;
 std::string g_present_mode = "fifo";
 std::unique_ptr<wse::platform::android_perf::PerformanceHintSession> g_adpf_session;
 std::atomic<bool> g_notified_first_frame{false};
@@ -1583,7 +1618,7 @@ std::atomic<bool> g_notified_first_frame{false};
 // Live R6 audio & VFS handles shared with `FmodSteam::created_hook()` and `nativeSetPaused`.
 std::mutex g_audio_m;
 wse::recomp::shim::FmodSteam* g_active_fmod = nullptr;
-std::unique_ptr<wse::platform::AAudioDevice> g_aaudio_dev;
+std::shared_ptr<wse::platform::AAudioDevice> g_aaudio_dev;
 wse::platform::Vfs* g_audio_install_vfs = nullptr;
 wse::platform::Vfs* g_audio_user_vfs = nullptr;
 std::shared_ptr<HudNotifier> g_active_hud;
@@ -2126,9 +2161,16 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
            (probe.presentation_note.empty() ? std::string{} : (" note=" + probe.presentation_note)) + "\n");
 
     ANativeWindow* init_win = (jsurface != nullptr) ? ANativeWindow_fromSurface(env, jsurface) : nullptr;
+    std::uint64_t init_surface_seq = 0U;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
-        if (init_win == nullptr && g_pending_window != nullptr) {
+        init_surface_seq = g_surface_seq;
+        if (g_surface_seq != 0U) {
+            // `nativeSetSurface` already arrived (possibly clearing the surface to null).
+            if (init_win != nullptr) ANativeWindow_release(init_win);
+            init_win = g_pending_window;
+            g_pending_window = nullptr;
+        } else if (init_win == nullptr && g_pending_window != nullptr) {
             init_win = g_pending_window;
             g_pending_window = nullptr;
         }
@@ -2268,7 +2310,7 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
             }
         }
         if (bk && !g_reported_driver_summary.exchange(true)) {
-            report(bk->report().format_summary() + "\n");
+            report(bk->report_snapshot().format_summary() + "\n");
         }
         if (bk && frame >= kMenuStartFrame && !g_saved_menu_cache.exchange(true)) {
             bk->flush_pipeline_cache();
@@ -2707,35 +2749,57 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
         }
     };
 
+    {
+        // Re-check surface state right before constructing `VulkanD3d9Backend` so a mid-startup
+        // `surfaceDestroyed` (`nativeSetSurface(null)`) never passes a stale/destroyed `init_win`.
+        const std::lock_guard<std::mutex> lock(g_vk_m);
+        if (g_surface_seq != init_surface_seq) {
+            if (init_win != nullptr) ANativeWindow_release(init_win);
+            init_win = g_pending_window;
+            g_pending_window = nullptr;
+            init_surface_seq = g_surface_seq;
+        }
+    }
+    cfg.native_window = init_win;
     auto vk_backend = std::make_shared<wse::platform::VulkanD3d9Backend>(loader, std::move(cfg));
     if (init_win != nullptr) {
         ANativeWindow_release(init_win);
         init_win = nullptr;
     }
     ANativeWindow* late_win = nullptr;
+    bool apply_late_surface = false;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
         g_vk_backend = vk_backend;
-        late_win = g_pending_window;
-        g_pending_window = nullptr;
+        if (g_surface_seq != init_surface_seq) {
+            apply_late_surface = true;
+            late_win = g_pending_window;
+            g_pending_window = nullptr;
+        } else if (g_pending_window != nullptr) {
+            apply_late_surface = true;
+            late_win = g_pending_window;
+            g_pending_window = nullptr;
+        }
     }
-    if (late_win != nullptr) {
-        const int lw = ANativeWindow_getWidth(late_win);
-        const int lh = ANativeWindow_getHeight(late_win);
-        if (lw > 0 && lh > 0) {
-            wse::recomp::shim::set_screen_size(lw, lh);
-            const auto sz = wse::recomp::shim::screen_size();
-            wse::recomp::shim::RecompInputHub::shared().set_screen_size(sz.width, sz.height);
-            // The touch surface stays the view's size (nativeSetSurfaceSize): with a capped
-            // render size the window's buffer is smaller than the view the touches come from.
+    if (apply_late_surface) {
+        if (late_win != nullptr) {
+            const int lw = ANativeWindow_getWidth(late_win);
+            const int lh = ANativeWindow_getHeight(late_win);
+            if (lw > 0 && lh > 0) {
+                wse::recomp::shim::set_screen_size(lw, lh);
+                const auto sz = wse::recomp::shim::screen_size();
+                wse::recomp::shim::RecompInputHub::shared().set_screen_size(sz.width, sz.height);
+                // The touch surface stays the view's size (nativeSetSurfaceSize): with a capped
+                // render size the window's buffer is smaller than the view the touches come from.
+            }
         }
         {
             const std::lock_guard<std::mutex> lock(g_pause_m);
-            g_has_surface = true;
+            g_has_surface = (late_win != nullptr);
         }
         g_pause_cv.notify_all();
         vk_backend->set_native_window(late_win);
-        ANativeWindow_release(late_win);
+        if (late_win != nullptr) ANativeWindow_release(late_win);
     }
 
     // Wire XInput controller rumble into Android haptics when available.
@@ -2821,29 +2885,40 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 }
                 bool ok = false;
                 jstring jmethod = utf8_to_jstring(jenv, method);
-                jstring jurl = utf8_to_jstring(jenv, url);
-                jstring jhdrs = utf8_to_jstring(jenv, extra_headers);
+                bool args_ok = !clear_if_exception(jenv) && jmethod != nullptr;
+                jstring jurl = args_ok ? utf8_to_jstring(jenv, url) : nullptr;
+                if (args_ok && (clear_if_exception(jenv) || jurl == nullptr)) args_ok = false;
+                jstring jhdrs = args_ok ? utf8_to_jstring(jenv, extra_headers) : nullptr;
+                if (args_ok && (clear_if_exception(jenv) || jhdrs == nullptr)) args_ok = false;
                 jbyteArray jbody = nullptr;
-                if (!body.empty()) {
+                if (args_ok && !body.empty()) {
                     jbody = jenv->NewByteArray(static_cast<jsize>(body.size()));
-                    if (jbody != nullptr) {
+                    if (clear_if_exception(jenv) || jbody == nullptr) {
+                        args_ok = false;
+                    } else {
                         jenv->SetByteArrayRegion(jbody, 0, static_cast<jsize>(body.size()),
                                                  reinterpret_cast<const jbyte*>(body.data()));
+                        if (clear_if_exception(jenv)) args_ok = false;
                     }
                 }
-                auto jres = static_cast<jbyteArray>(jenv->CallStaticObjectMethod(
-                    r4_native_global, mid_http_req, jmethod, jurl, jhdrs, jbody,
-                    static_cast<jint>(connect_timeout_ms), static_cast<jint>(read_timeout_ms)));
-                if (!clear_if_exception(jenv) && jres != nullptr) {
-                    const jsize rlen = jenv->GetArrayLength(jres);
-                    if (rlen >= 4) {
-                        std::vector<std::uint8_t> raw(static_cast<std::size_t>(rlen));
-                        jenv->GetByteArrayRegion(jres, 0, rlen, reinterpret_cast<jbyte*>(raw.data()));
-                        std::uint32_t st = 0;
-                        std::memcpy(&st, raw.data(), 4U);
-                        out.status = static_cast<int>(st);
-                        out.body.assign(raw.begin() + 4, raw.end());
-                        ok = true;
+                jbyteArray jres = nullptr;
+                if (args_ok) {
+                    jres = static_cast<jbyteArray>(jenv->CallStaticObjectMethod(
+                        r4_native_global, mid_http_req, jmethod, jurl, jhdrs, jbody,
+                        static_cast<jint>(connect_timeout_ms), static_cast<jint>(read_timeout_ms)));
+                    if (!clear_if_exception(jenv) && jres != nullptr) {
+                        const jsize rlen = jenv->GetArrayLength(jres);
+                        if (!clear_if_exception(jenv) && rlen >= 4) {
+                            std::vector<std::uint8_t> raw(static_cast<std::size_t>(rlen));
+                            jenv->GetByteArrayRegion(jres, 0, rlen, reinterpret_cast<jbyte*>(raw.data()));
+                            if (!clear_if_exception(jenv)) {
+                                std::uint32_t st = 0;
+                                std::memcpy(&st, raw.data(), 4U);
+                                out.status = static_cast<int>(st);
+                                out.body.assign(raw.begin() + 4, raw.end());
+                                ok = true;
+                            }
+                        }
                     }
                 }
                 if (jres != nullptr) jenv->DeleteLocalRef(jres);
@@ -2926,9 +3001,11 @@ extern "C" JNIEXPORT jint JNICALL Java_org_wse2_android_launcher_R4Native_native
                 hud_cb->haptic_pulse(pulse.duration_ms, pulse.amplitude);
             }
         };
-        g_aaudio_dev = std::make_unique<wse::platform::AAudioDevice>(!audio_std);
-        fmod.on_device_recover = []() -> bool {
-            return g_aaudio_dev && g_aaudio_dev->recover_if_needed();
+        g_aaudio_dev = std::make_shared<wse::platform::AAudioDevice>(!audio_std);
+        // Capture `dev` by value (no `g_audio_m` lock here: `nativeFinishReport` joins the mixer
+        // thread while holding `g_audio_m`). `AAudioDevice` synchronizes its own stream internally.
+        fmod.on_device_recover = [dev = g_aaudio_dev]() -> bool {
+            return dev && dev->recover_if_needed();
         };
         bool initially_paused = false;
         {
@@ -2964,6 +3041,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     std::shared_ptr<wse::platform::VulkanD3d9Backend> bk;
     {
         const std::lock_guard<std::mutex> lock(g_vk_m);
+        ++g_surface_seq;
         if (g_pending_window != nullptr) {
             ANativeWindow_release(g_pending_window);
             g_pending_window = nullptr;
@@ -3040,8 +3118,9 @@ extern "C" JNIEXPORT void JNICALL Java_org_wse2_android_launcher_R4Native_native
     if (bk) {
         bk->flush_pipeline_cache();
         bk->set_native_window(nullptr);
-        if (!g_reported_driver_summary.exchange(true) && bk->report().ok) {
-            report(bk->report().format_summary() + "\n");
+        const auto snap = bk->report_snapshot();
+        if (!g_reported_driver_summary.exchange(true) && snap.ok) {
+            report(snap.format_summary() + "\n");
         }
     }
 

@@ -68,4 +68,19 @@
     <string name="ingame_mod_keys_body">%1$s — 尚未绑定到手柄</string>
     <string name="ingame_mod_keys_setup">设置</string>
     <string name="ingame_mod_keys_dismiss">忽略</string>
+
+    <string name="ingame_loading_title">MOUNT &amp; BLADE: WARBAND</string>
+    <string name="kbd_hint_simple">输入消息…</string>
+    <string name="kbd_pc_keys">PC</string>
+    <string name="kbd_send">↵</string>
+    <string name="screen_menu_chip_label">菜单 · %1$d</string>
+    <string name="screen_menu_f1_flag_hint">拖动瞄准旗帜 · 松开下达位置命令</string>
+    <string name="screen_menu_f1_flag_title">坚守位置旗帜 (F1)</string>
+    <string name="screen_menu_generic_title">菜单 · %1$d</string>
+    <string name="screen_menu_orders_title">命令</string>
+    <string name="screen_menu_preview_canceled">已取消 — 松开手指</string>
+    <string name="screen_menu_preview_hint">松开选择 · 向侧边滑动取消</string>
+    <string name="screen_menu_radial_chip_label">轮盘 · %1$d</string>
+    <string name="screen_menu_radial_hint">点击或拖动至扇区</string>
+    <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
 </resources>

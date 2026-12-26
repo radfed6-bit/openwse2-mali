@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -657,12 +658,22 @@ private:
         std::u16string out = in;
         if (len < 0) out.push_back(0);
         if ((flags & kLcmapSortkey) != 0) {
-            // A sort key: the case-folded code units, big-endian, then a 0 terminator (bytes).
+            // A sort key: UTF-8 of each non-zero case-folded BMP code unit (strictly order-preserving
+            // across 0x0001..0xFFFF and NUL-free for strcmp/strlen), then a single 0 terminator.
             std::string key;
             for (const char16_t c : in) {
                 const char16_t u = (flags & kNormIgnoreCase) != 0 ? str_detail::to_upper(c) : c;
-                key.push_back(static_cast<char>(u >> 8));
-                key.push_back(static_cast<char>(u & 0xFF));
+                if (u == 0) continue;
+                if (u <= 0x007FU) {
+                    key.push_back(static_cast<char>(u));
+                } else if (u <= 0x07FFU) {
+                    key.push_back(static_cast<char>(0xC0U | (u >> 6U)));
+                    key.push_back(static_cast<char>(0x80U | (u & 0x3FU)));
+                } else {
+                    key.push_back(static_cast<char>(0xE0U | (u >> 12U)));
+                    key.push_back(static_cast<char>(0x80U | ((u >> 6U) & 0x3FU)));
+                    key.push_back(static_cast<char>(0x80U | (u & 0x3FU)));
+                }
             }
             key.push_back(0);
             if (cap == 0) {
@@ -953,16 +964,88 @@ private:
                 if (i + 1 < text.size() && text[i + 1] >= u'0' && text[i + 1] <= u'9') {
                     index = index * 10 + static_cast<unsigned>(text[++i] - u'0');
                 }
-                if (i + 1 < text.size() && text[i + 1] == u'!') {  // !fmt!: only s is supported
+                std::string fmt;
+                if (i + 1 < text.size() && text[i + 1] == u'!') {
                     const std::size_t end = text.find(u'!', i + 2);
-                    i = end == std::u16string::npos ? text.size() : end;
+                    if (end != std::u16string::npos) {
+                        for (std::size_t k = i + 2; k < end; ++k) {
+                            if (text[k] < 0x80) fmt.push_back(static_cast<char>(text[k]));
+                        }
+                        i = end;
+                    } else {
+                        i = text.size();
+                    }
                 }
                 // va_list on Win64 and an argument array both hold 8-byte slots.
                 const std::uint64_t slots = (flags & kArgumentArray) != 0 ? args : (args != 0 ? str_detail::get<std::uint64_t>(args) : 0);
                 const std::uint64_t arg = slots != 0 ? str_detail::get<std::uint64_t>(slots + 8ULL * (index - 1)) : 0;
-                if (arg != 0) {
-                    out += wide ? str_detail::wstr(arg, -1)
-                                : str_detail::widen(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(arg)));
+                const char spec = fmt.empty() ? 's' : fmt.back();
+                const bool is_str = fmt.empty() || spec == 's' || spec == 'S';
+                if (is_str) {
+                    if (arg != 0) {
+                        bool arg_wide = (spec == 'S') ? !wide : wide;
+                        if (fmt.size() >= 2) {
+                            const char mod = fmt[fmt.size() - 2];
+                            if (mod == 'h') arg_wide = false;
+                            else if (mod == 'l' || mod == 'w') arg_wide = true;
+                        }
+                        out += arg_wide ? str_detail::wstr(arg, -1)
+                                        : str_detail::widen(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(arg)));
+                    }
+                } else if (spec == 'c' || spec == 'C') {
+                    bool arg_wide = (spec == 'C') ? !wide : wide;
+                    if (fmt.size() >= 2) {
+                        const char mod = fmt[fmt.size() - 2];
+                        if (mod == 'h') arg_wide = false;
+                        else if (mod == 'l' || mod == 'w') arg_wide = true;
+                    }
+                    const char16_t ch = arg_wide
+                        ? static_cast<char16_t>(arg & 0xFFFFU)
+                        : str_detail::byte_to_unit(kAnsiCodePage, static_cast<std::uint8_t>(arg & 0xFFU));
+                    if (ch != 0) out.push_back(ch);
+                } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'o' || spec == 'x' || spec == 'X') {
+                    std::size_t p = 0;
+                    const std::size_t prefix_len = fmt.size() - 1;
+                    std::string safe_opts;
+                    while (p < prefix_len && (fmt[p] == '-' || fmt[p] == '+' || fmt[p] == ' ' || fmt[p] == '#' || fmt[p] == '0')) {
+                        safe_opts.push_back(fmt[p++]);
+                    }
+                    std::size_t width_digits = 0;
+                    while (p < prefix_len && fmt[p] >= '0' && fmt[p] <= '9') {
+                        if (width_digits < 3) safe_opts.push_back(fmt[p]);
+                        ++width_digits;
+                        ++p;
+                    }
+                    if (p < prefix_len && fmt[p] == '.') {
+                        safe_opts.push_back(fmt[p++]);
+                        std::size_t prec_digits = 0;
+                        while (p < prefix_len && fmt[p] >= '0' && fmt[p] <= '9') {
+                            if (prec_digits < 3) safe_opts.push_back(fmt[p]);
+                            ++prec_digits;
+                            ++p;
+                        }
+                    }
+                    const std::string len_mod = fmt.substr(p, prefix_len - p);
+                    const bool is_64 = len_mod == "ll" || len_mod == "I64" || len_mod == "j" || len_mod == "z" || len_mod == "t";
+                    char num_buf[256];
+                    num_buf[0] = '\0';
+                    if (spec == 'd' || spec == 'i') {
+                        const std::string pf = "%" + safe_opts + "lld";
+                        const long long v = is_64 ? static_cast<long long>(arg)
+                                                  : static_cast<long long>(static_cast<std::int32_t>(arg));
+                        std::snprintf(num_buf, sizeof(num_buf), pf.c_str(), v);
+                    } else {
+                        const std::string pf = "%" + safe_opts + "ll" + spec;
+                        const unsigned long long v = is_64 ? static_cast<unsigned long long>(arg)
+                                                           : static_cast<unsigned long long>(static_cast<std::uint32_t>(arg));
+                        std::snprintf(num_buf, sizeof(num_buf), pf.c_str(), v);
+                    }
+                    out += str_detail::widen(num_buf);
+                } else if (spec == 'p') {
+                    char ptr_buf[64];
+                    std::snprintf(ptr_buf, sizeof(ptr_buf), "%p",
+                                  reinterpret_cast<const void*>(static_cast<std::uintptr_t>(arg)));
+                    out += str_detail::widen(ptr_buf);
                 }
             } else if (n == u'n') {
                 out += u"\r\n";

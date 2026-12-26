@@ -166,4 +166,30 @@
     <string name="settings_metric_keys_in_file">%1$d in Datei</string>
     <string name="settings_metric_none_yet">Noch keine</string>
     <string name="settings_reset_module_button">Einstellungen dieses Moduls zurücksetzen</string>
+
+    <string name="settings_menu_format_direct">Direkt tippen</string>
+    <string name="settings_menu_format_direct_desc">Original-System: kleine Spielmenü-Zeilen direkt auf dem Bildschirm antippen</string>
+    <string name="settings_menu_format_panel">Panel</string>
+    <string name="settings_menu_format_panel_desc">Große scrollbare mobile Liste für B-Menüs, Abstimmungen und Gefechtsbefehle</string>
+    <string name="settings_menu_format_preview">Halte-Vorschau</string>
+    <string name="settings_menu_format_preview_desc">Neben Menüzeilen berühren und gleiten mit großem Vorschaubanner; zum Abbrechen zur Seite wischen</string>
+    <string name="settings_menu_format_radial">Radialrad</string>
+    <string name="settings_menu_format_radial_desc">Großes Touch-Radialrad aus aktuellen Menüpunkten (tippen oder ziehen zum Wählen)</string>
+    <string name="settings_menu_format_title">Format für B-Menüs &amp; Befehle</string>
+    <string name="settings_mp_auto_client_port">Client-UDP-Port automatisch wählen</string>
+    <string name="settings_mp_auto_client_port_supporting">Empfohlen für Mobilfunk und WLAN-NAT</string>
+    <string name="settings_mp_cdkeys_hint">Gib deine eigenen Retail-Seriennummern ein (lokal in NTUSER.DAT für Warband-/DLC-Mehrspielerserver gespeichert).</string>
+    <string name="settings_mp_fastdl">FastDL-Kartendownloads</string>
+    <string name="settings_mp_fastdl_supporting">Servern erlauben, benutzerdefinierte Karten über HTTP/HTTPS herunterzuladen</string>
+    <string name="settings_mp_key_nw">Napoleonic Wars DLC CD-Key</string>
+    <string name="settings_mp_key_vc">Viking Conquest DLC CD-Key</string>
+    <string name="settings_mp_key_warband">Mount &amp; Blade: Warband CD-Key</string>
+    <string name="settings_mp_keys_saved">CD-Keys in der Registry gespeichert</string>
+    <string name="settings_mp_network_subtitle_default">HTTPS-Masterserver, FastDL &amp; Seriennummern</string>
+    <string name="settings_mp_network_subtitle_keys">HTTPS-Masterserver, FastDL &amp; Seriennummern (%1$d gespeichert)</string>
+    <string name="settings_mp_network_title">Netzwerk &amp; CD-Keys</string>
+    <string name="settings_mp_save_keys_button">CD-Keys speichern</string>
+    <string name="settings_mp_secure_master">Sicherer Masterserver (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">HTTPS beim Abrufen der TaleWorlds-Serverliste verwenden</string>
+    <string name="settings_section_multiplayer">Mehrspieler &amp; Netzwerk</string>
 </resources>

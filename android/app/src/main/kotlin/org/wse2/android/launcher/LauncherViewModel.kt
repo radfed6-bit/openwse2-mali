@@ -1051,7 +1051,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             RglConfigStore.activateModuleConfig(app.filesDir, moduleName)
             mainHandler.post {
                 if (isCleared.get()) return@post
-                val accepted = r4Runner.prepareForLiveVulkan(treeUri) { copyDir, workDir, jobs ->
+                val accepted = r4Runner.prepareForLiveVulkan(treeUri, moduleName) { copyDir, workDir, jobs ->
                     if (!isCleared.get()) {
                         _gameLaunch.value = GameLaunchState.GAME_OPEN
                         _events.trySend(
@@ -1531,9 +1531,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (activeModuleFolderName() != moduleName) return@post
             val now = _settingsState.value
             // A saved change is already on screen when the file had been read (a slider moved on
-            // meanwhile must not jump back); otherwise, or after a failure, show the file's state.
+            // meanwhile must not jump back); still refresh `ini` and clear `presetWrites` so
+            // keyCount and preset overrides stay accurate.
             _settingsState.value = if (saved && rglLoaded) {
-                now.copy(rglConfigReady = true)
+                now.copy(
+                    rglConfig = now.rglConfig.copy(ini = shown.ini, presetWrites = emptyList()),
+                    rglConfigReady = true
+                )
             } else {
                 now.copy(rglConfig = shown, rglConfigReady = saved || now.rglConfigReady)
             }
@@ -1640,6 +1644,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val (loaded, source) = RglConfigStore.loadForModule(filesDir, moduleName)
             val cfg = if (source == RglConfigSource.LOADED) onDemandTexturesOnce(filesDir, moduleName, loaded) else loaded
             val serialKeys = WarbandKeysStore.load(filesDir)
+            val fallbackMenuMode = MenuSelectionMode.clamp(
+                prefs().getInt(KEY_MENU_SELECTION_MODE, MenuSelectionMode.PANEL)
+            )
+            val moduleMenuMode = if (ModuleProfileStore.hasControlsPrefs(filesDir, moduleName)) {
+                ModuleProfileStore.loadControlsPrefs(
+                    filesDir,
+                    moduleName,
+                    ModuleControlsPrefs(menuSelectionMode = fallbackMenuMode)
+                ).menuSelectionMode
+            } else {
+                fallbackMenuMode
+            }
             // Defaults for a missing file are what the exe would write; an unreadable file is kept
             // (save moves it aside) and is not taken as the state on disk.
             rglOnDisk = if (source == RglConfigSource.LOADED) cfg else null
@@ -1647,6 +1663,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 if (isCleared.get()) return@post
                 if (activeModuleFolderName() != moduleName) return@post
                 rglLoaded = true
+                _menuSelectionMode.value = moduleMenuMode
                 _settingsState.value = _settingsState.value.copy(
                     rglConfig = cfg,
                     rglConfigReady = source == RglConfigSource.LOADED,
@@ -2209,7 +2226,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (entry.isDirectory) {
                         continue
                     }
-                    val base = entry.name.substringAfterLast('/')
+                    val base = entry.name.substringAfterLast('/').substringAfterLast('\\')
                     val isMeta = base.equals("meta.json", ignoreCase = true)
                     if (!isMeta && !base.endsWith(".so", ignoreCase = true)) {
                         continue
@@ -2303,6 +2320,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val current = _driverState.value
         val nextIdx = if (idx >= 0) idx else current.selectedIndex
         val activeMode = DRIVER_MODE_KEYS[nextIdx.coerceIn(0, DRIVER_MODE_KEYS.lastIndex)]
+        if (!prefs().contains(KEY_CUSTOM_DRIVER_SHARED_BUFFERS)) {
+            _customDriverSharedBuffers.value = activeMode == "turnip"
+        }
         _driverState.value = current.copy(
             selectedIndex = nextIdx,
             statusText = computeDriverStatusText(activeMode)
@@ -2418,11 +2438,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (_menuSelectionMode.value == clamped) return
         _menuSelectionMode.value = clamped
         prefs().edit().putInt(KEY_MENU_SELECTION_MODE, clamped).apply()
-        val mod = _modulesState.value.selectedModule?.folderName?.ifBlank { "Native" } ?: "Native"
+        app.getSharedPreferences("wse2_r6_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("menu_selection_mode", clamped)
+            .apply()
+        val mod = activeModuleFolderName()
         val filesDir = app.filesDir
         executor.execute {
-            val current = ModuleProfileStore.loadControlsPrefs(filesDir, mod)
-            ModuleProfileStore.saveControlsPrefs(filesDir, mod, current.copy(menuSelectionMode = clamped))
+            updateModuleMenuSelectionModeIfPresent(filesDir, mod, clamped)
         }
     }
 
@@ -2480,6 +2503,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val PERFORMANCE_JSON = "config/performance.json"
 
         fun frameRateLabel(hz: Int): String = LauncherDefaults.frameRateLabel(hz)
+
+        internal fun updateModuleMenuSelectionModeIfPresent(
+            filesDir: File,
+            moduleName: String,
+            mode: Int
+        ): Boolean {
+            if (!ModuleProfileStore.hasControlsPrefs(filesDir, moduleName)) return false
+            val current = ModuleProfileStore.loadControlsPrefs(filesDir, moduleName)
+            return ModuleProfileStore.saveControlsPrefs(
+                filesDir,
+                moduleName,
+                current.copy(menuSelectionMode = MenuSelectionMode.clamp(mode))
+            )
+        }
 
         fun snapPercent(percent: Int, minPct: Int, maxPct: Int): Int =
             LauncherDefaults.snapPercent(percent, minPct, maxPct)

@@ -240,10 +240,8 @@ inline void transform_rotation_to_parent(const CpuState* s, std::uint64_t r, std
 inline std::uint64_t get_skinning_transform(const CpuState* s, std::uint64_t bone, std::uint64_t entry_rsp,
                                             std::uint64_t zero) noexcept {
     using namespace transform_detail;
-    if (*reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) == 0) {
-        // Pair with the release barrier before clearing the dirty byte below so ARM64 never
-        // observes the cleared flag ahead of the cached matrix + position at +0xC0..+0xFC.
-        std::atomic_thread_fence(std::memory_order_acquire);
+    auto* dirty_ptr = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100));
+    if (__atomic_load_n(dirty_ptr, __ATOMIC_ACQUIRE) == 0) {
         return bone + 0xC0;
     }
     const std::uint64_t parent = entry_rsp - 0x88;
@@ -251,7 +249,7 @@ inline std::uint64_t get_skinning_transform(const CpuState* s, std::uint64_t bon
     static constexpr std::uint8_t kTranspose[9][2] = {{0x00, 0x00}, {0x04, 0x10}, {0x08, 0x20}, {0x14, 0x14}, {0x10, 0x04},
                                                       {0x20, 0x08}, {0x18, 0x24}, {0x28, 0x28}, {0x24, 0x18}};
     for (const auto& t : kTranspose) st32(parent + t[0], ld32(bone + t[1]));
-    const std::uint64_t ret = kGetSkinningTransformVa + kSkinningCallReturnOffset;
+    const std::uint64_t ret = game_build::current().get_skinning_transform + kSkinningCallReturnOffset;
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(entry_rsp - 0xB0)), &ret, 8);
     transform_rotation_to_parent(s, result, bone + 0x80, parent, entry_rsp - 0xB0, zero);
     for (std::uint64_t i = 0; i < 0x30; i += 4) st32(bone + 0xC0 + i, ld32(result + i));
@@ -260,8 +258,7 @@ inline std::uint64_t get_skinning_transform(const CpuState* s, std::uint64_t bon
     st32(bone + 0xF4, ld32(bone + 0xB4));
     st32(bone + 0xF8, ld32(bone + 0xB8));
     st32(bone + 0xFC, ld32(bone + 0xBC));
-    std::atomic_thread_fence(std::memory_order_release);
-    *reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(bone + 0x100)) = 0;
+    __atomic_store_n(dirty_ptr, static_cast<std::uint8_t>(0), __ATOMIC_RELEASE);
     return bone + 0xC0;
 }
 

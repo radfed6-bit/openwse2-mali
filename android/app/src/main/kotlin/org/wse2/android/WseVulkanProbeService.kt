@@ -39,12 +39,16 @@ class WseVulkanProbeService : Service() {
         }
     })
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onBind(intent: Intent?): IBinder = incoming.binder
 
     override fun onUnbind(intent: Intent?): Boolean {
-        // One probe per process: exit so the next probe loads its driver fresh.
+        // One probe per process: exit cleanly after onUnbind returns to AMS so the next probe starts fresh.
         stopSelf()
-        Process.killProcess(Process.myPid())
+        mainHandler.post {
+            Process.killProcess(Process.myPid())
+        }
         return false
     }
 

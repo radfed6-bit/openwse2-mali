@@ -56,10 +56,18 @@ object AppLanguage {
     }
 
     private fun remember(context: Context, tag: String): Cached {
-        val app = context.applicationContext ?: context
-        val c = Cached(tag, localized(app, tag))
-        cached = c
-        return c
+        val app = context.applicationContext
+        if (app != null) {
+            val c = Cached(tag, localized(app, tag))
+            cached = c
+            return c
+        }
+        // Never pin a non-application (Activity/Service) Context in the process-wide singleton.
+        return Cached(tag, localized(context, tag))
+    }
+
+    internal fun clearCacheForTest() {
+        cached = null
     }
 
     private fun localized(context: Context, tag: String): Context {
@@ -94,14 +102,29 @@ object AppLanguage {
         runCatching {
             val file = File(context.filesDir, MIRROR_FILE)
             file.parentFile?.mkdirs()
-            file.writeText(normalized, Charsets.UTF_8)
+            val tmp = File(file.parentFile, "$MIRROR_FILE.tmp")
+            tmp.writeText(normalized, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(normalized, Charsets.UTF_8)
+                tmp.delete()
+            }
         }
-        remember(context, normalized)
+        if (context.applicationContext != null) {
+            remember(context, normalized)
+        } else {
+            cached = null
+        }
     }
 
     fun wrap(context: Context): Context {
         val tag = getTag(context)
-        if (cached?.tag != tag) remember(context, tag)
+        if (cached?.tag != tag) {
+            if (context.applicationContext != null) {
+                remember(context, tag)
+            } else {
+                cached = null
+            }
+        }
         return localized(context, tag)
     }
 

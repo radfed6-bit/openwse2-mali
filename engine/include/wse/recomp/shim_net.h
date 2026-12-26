@@ -60,7 +60,8 @@ namespace wse::recomp::shim {
 
 inline constexpr std::uint32_t kWsaeFault = 10014, kWsaeInval = 10022, kWsaeWouldBlock = 10035,
                                kWsaeInProgress = 10036, kWsaeAlready = 10037, kWsaeNotSock = 10038,
-                               kWsaeMsgSize = 10040, kWsaeNoProtoOpt = 10042, kWsaeAfNoSupport = 10047,
+                               kWsaeMsgSize = 10040, kWsaeNoProtoOpt = 10042, kWsaeOpNotSupp = 10045,
+                               kWsaeAfNoSupport = 10047,
                                kWsaeAddrInUse = 10048, kWsaeAddrNotAvail = 10049, kWsaeNetDown = 10050,
                                kWsaeNetUnreach = 10051, kWsaeConnAborted = 10053, kWsaeConnReset = 10054,
                                kWsaeNoBufs = 10055, kWsaeIsConn = 10056, kWsaeNotConn = 10057,
@@ -275,9 +276,17 @@ public:
 #endif
         });
         ws("accept", 1, [this](CpuState& s) {
-            const int fd = lookup_fd(s, win64_arg(s, 0));
+            const std::uint64_t lhandle = win64_arg(s, 0);
+            const int fd = lookup_fd(s, lhandle);
             if (fd < 0) return win64_return(s, kInvalidSocket);
 #if !defined(_WIN32)
+            bool listen_nb = false;
+            {
+                const std::lock_guard<std::mutex> lock(sock_m_);
+                if (const auto it = sockets_.find(lhandle); it != sockets_.end()) {
+                    listen_nb = it->second.nonblocking;
+                }
+            }
             sockaddr_storage ss{};
             socklen_t slen = sizeof(ss);
             const int cfd = ::accept(fd, reinterpret_cast<sockaddr*>(&ss), &slen);
@@ -286,12 +295,16 @@ public:
                 return win64_return(s, kInvalidSocket);
             }
             (void)::fcntl(cfd, F_SETFD, FD_CLOEXEC);
+            if (listen_nb) {
+                const int fl = ::fcntl(cfd, F_GETFL, 0);
+                if (fl >= 0) (void)::fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+            }
             const std::uint64_t addr_ptr = win64_arg(s, 1);
             const std::uint64_t len_ptr = win64_arg(s, 2);
             if (addr_ptr != 0U && len_ptr != 0U) {
                 posix_to_win_sockaddr(ss, slen, addr_ptr, len_ptr);
             }
-            const std::uint64_t h = register_fd(cfd, ss.ss_family, SOCK_STREAM, IPPROTO_TCP, false);
+            const std::uint64_t h = register_fd(cfd, ss.ss_family, SOCK_STREAM, IPPROTO_TCP, listen_nb);
             win64_return(s, h);
 #else
             (void)fd;
@@ -607,8 +620,9 @@ public:
             std::vector<std::uint64_t> out_r, out_w, out_e;
             for (std::size_t i = 0; i < watches.size(); ++i) {
                 const short rev = pfds[i].revents;
+                const bool err_to_e = watches[i].want_e && (rev & POLLERR) != 0;
                 if (watches[i].want_r && (rev & (POLLIN | POLLHUP | POLLERR)) != 0) out_r.push_back(watches[i].handle);
-                if (watches[i].want_w && (rev & (POLLOUT | POLLERR)) != 0) out_w.push_back(watches[i].handle);
+                if (watches[i].want_w && !err_to_e && (rev & (POLLOUT | POLLERR)) != 0) out_w.push_back(watches[i].handle);
                 if (watches[i].want_e && (rev & (POLLPRI | POLLERR | POLLNVAL)) != 0) out_e.push_back(watches[i].handle);
             }
             auto write_set = [&](std::uint64_t set_ptr, const std::vector<std::uint64_t>& handles) {
@@ -660,6 +674,21 @@ public:
                 tv.tv_usec = static_cast<decltype(tv.tv_usec)>((ms % 1000U) * 1000U);
                 const int popt = (win_opt == 0x1005) ? SO_SNDTIMEO : SO_RCVTIMEO;
                 if (::setsockopt(fd, SOL_SOCKET, popt, &tv, sizeof(tv)) != 0) {
+                    teb::set_error(s, errno_to_wsa(errno));
+                    return win64_return(s, kSocketError);
+                }
+                return win64_return(s, 0);
+            }
+            // Handle SO_LINGER: Windows uses {u_short l_onoff, u_short l_linger} (4 B); POSIX uses {int, int} (8 B).
+            if (win_lvl == 0xFFFF && win_opt == 0x0080) {
+                if (optlen < 4) {
+                    teb::set_error(s, kWsaeFault);
+                    return win64_return(s, kSocketError);
+                }
+                linger lg{};
+                lg.l_onoff = static_cast<int>(get<std::uint16_t>(val_ptr));
+                lg.l_linger = static_cast<int>(get<std::uint16_t>(val_ptr + 2U));
+                if (::setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg)) != 0) {
                     teb::set_error(s, errno_to_wsa(errno));
                     return win64_return(s, kSocketError);
                 }
@@ -724,6 +753,22 @@ public:
                 }
                 const std::uint32_t ms = static_cast<std::uint32_t>(tv.tv_sec * 1000LL + tv.tv_usec / 1000LL);
                 put<std::uint32_t>(val_ptr, ms);
+                put<std::int32_t>(len_ptr, 4);
+                return win64_return(s, 0);
+            }
+            if (win_lvl == 0xFFFF && win_opt == 0x0080) {  // SO_LINGER
+                if (guest_len < 4) {
+                    teb::set_error(s, kWsaeFault);
+                    return win64_return(s, kSocketError);
+                }
+                linger lg{};
+                socklen_t lglen = sizeof(lg);
+                if (::getsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, &lglen) != 0) {
+                    teb::set_error(s, errno_to_wsa(errno));
+                    return win64_return(s, kSocketError);
+                }
+                put<std::uint16_t>(val_ptr, static_cast<std::uint16_t>(lg.l_onoff != 0 ? 1U : 0U));
+                put<std::uint16_t>(val_ptr + 2U, static_cast<std::uint16_t>(std::clamp(lg.l_linger, 0, 0xFFFF)));
                 put<std::int32_t>(len_ptr, 4);
                 return win64_return(s, 0);
             }
@@ -804,21 +849,39 @@ public:
                 // SIO_UDP_CONNRESET: Windows UDP ICMP port-unreachable suppression; POSIX doesn't need it.
                 return win64_return(s, 0);
             }
-            if (code == 0x8004667EU && in_buf != 0U && in_len >= 4U) {  // FIONBIO
+            if (code == 0x8004667EU) {  // FIONBIO
+                if (in_buf == 0U || in_len < 4U) {
+                    teb::set_error(s, kWsaeFault);
+                    return win64_return(s, kSocketError);
+                }
                 const bool nb = (get<std::uint32_t>(in_buf) != 0U);
                 const int fl = ::fcntl(fd, F_GETFL, 0);
-                if (fl >= 0) (void)::fcntl(fd, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+                if (fl < 0 || ::fcntl(fd, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK)) != 0) {
+                    teb::set_error(s, errno_to_wsa(errno));
+                    return win64_return(s, kSocketError);
+                }
+                {
+                    const std::lock_guard<std::mutex> lock(sock_m_);
+                    if (auto it = sockets_.find(handle); it != sockets_.end()) it->second.nonblocking = nb;
+                }
                 return win64_return(s, 0);
             }
-            if (code == 0x4004667FU && out_buf != 0U && out_len >= 4U) {  // FIONREAD
-                int avail = 0;
-                if (::ioctl(fd, FIONREAD, &avail) == 0) {
-                    put<std::uint32_t>(out_buf, static_cast<std::uint32_t>(std::max(0, avail)));
-                    if (ret_ptr != 0U) put<std::uint32_t>(ret_ptr, 4U);
-                    return win64_return(s, 0);
+            if (code == 0x4004667FU) {  // FIONREAD
+                if (out_buf == 0U || out_len < 4U) {
+                    teb::set_error(s, kWsaeFault);
+                    return win64_return(s, kSocketError);
                 }
+                int avail = 0;
+                if (::ioctl(fd, FIONREAD, &avail) != 0) {
+                    teb::set_error(s, errno_to_wsa(errno));
+                    return win64_return(s, kSocketError);
+                }
+                put<std::uint32_t>(out_buf, static_cast<std::uint32_t>(std::max(0, avail)));
+                if (ret_ptr != 0U) put<std::uint32_t>(ret_ptr, 4U);
+                return win64_return(s, 0);
             }
-            win64_return(s, 0);
+            teb::set_error(s, kWsaeOpNotSupp);
+            win64_return(s, kSocketError);
 #else
             (void)fd;
             teb::set_error(s, kWsaeNetDown);
@@ -1999,17 +2062,28 @@ private:
             while (line_end + 1U < raw.size() && !(raw[line_end] == '\r' && raw[line_end + 1U] == '\n')) ++line_end;
             if (line_end + 1U >= raw.size()) break;
             std::size_t chunk_sz = 0;
+            bool overflow = false;
+            bool any_digit = false;
             for (std::size_t i = pos; i < line_end; ++i) {
                 const char c = static_cast<char>(raw[i]);
                 if (c == ';') break;
-                if (c >= '0' && c <= '9') chunk_sz = (chunk_sz << 4) | static_cast<std::size_t>(c - '0');
-                else if (c >= 'a' && c <= 'f') chunk_sz = (chunk_sz << 4) | static_cast<std::size_t>(10 + c - 'a');
-                else if (c >= 'A' && c <= 'F') chunk_sz = (chunk_sz << 4) | static_cast<std::size_t>(10 + c - 'A');
-                else if (c != ' ' && c != '\t') break;
+                std::size_t digit = 0;
+                if (c >= '0' && c <= '9') digit = static_cast<std::size_t>(c - '0');
+                else if (c >= 'a' && c <= 'f') digit = static_cast<std::size_t>(10 + c - 'a');
+                else if (c >= 'A' && c <= 'F') digit = static_cast<std::size_t>(10 + c - 'A');
+                else if (c == ' ' || c == '\t') continue;
+                else break;
+                any_digit = true;
+                if (chunk_sz > ((std::numeric_limits<std::size_t>::max() - digit) >> 4U)) {
+                    overflow = true;
+                    break;
+                }
+                chunk_sz = (chunk_sz << 4U) | digit;
             }
             pos = line_end + 2U;
-            if (chunk_sz == 0U) break;
-            if (pos + chunk_sz > raw.size()) chunk_sz = raw.size() - pos;
+            if (!any_digit || (!overflow && chunk_sz == 0U)) break;
+            const std::size_t rem = raw.size() - pos;
+            if (overflow || chunk_sz > rem) chunk_sz = rem;
             out.insert(out.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos),
                        raw.begin() + static_cast<std::ptrdiff_t>(pos + chunk_sz));
             pos += chunk_sz;

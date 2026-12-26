@@ -282,4 +282,31 @@
     <string name="kbd_visual_native_note">Los teclados físicos USB y Bluetooth funcionan de forma nativa como en PC: códigos de escaneo completos, repetición, modificadores, distribuciones internacionales y captura de ratón de 5 botones. Pulsa Shift+Esc (o F11) para el menú de esta app; personaliza las teclas del juego en cualquier momento en Warband: Opciones → Controles.</string>
     <string name="kbd_visual_section_bindings">Teclas de PC predeterminadas (%1$s)</string>
     <string name="kbd_visual_typing_auto_note">Al conectar un teclado físico se detecta automáticamente para que el teclado en pantalla no estorbe.</string>
+
+    <string name="controls_add_button">+ Añadir botón</string>
+    <string name="controls_add_dialog_confirm">Añadir</string>
+    <string name="controls_add_dialog_title">Añadir botón personalizado</string>
+    <string name="controls_canvas_tip">Arrastra para mover · Toca un botón para editar</string>
+    <string name="controls_custom_buttons_count">Botones personalizados: %1$d</string>
+    <string name="controls_custom_change_key">Cambiar tecla</string>
+    <string name="controls_custom_delete_button">Eliminar botón</string>
+    <string name="controls_custom_icon_text">Texto en botón</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_special">Nav y otros</string>
+    <string name="controls_custom_key_label">Tecla de PC</string>
+    <string name="controls_custom_key_summary">Tecla asignada: %1$s · %2$s</string>
+    <string name="controls_custom_mode_hold">Mantener</string>
+    <string name="controls_custom_mode_toggle">Alternar</string>
+    <string name="controls_custom_modifiers">Modificadores</string>
+    <string name="controls_custom_press_mode">Modo de pulsación</string>
+    <string name="controls_wheel_bayonet">BAYONETA</string>
+    <string name="controls_wheel_fire_will">FUEGO LIB.</string>
+    <string name="controls_wheel_hold_fire">ALTO F.</string>
+    <string name="controls_wheel_sheath">GUARDAR</string>
+    <string name="controls_wheel_volley">DESCARGA</string>
+    <string name="icon_chat_all">Chat (T)</string>
+    <string name="icon_chat_local">Local (O)</string>
+    <string name="icon_chat_team">Equipo (Y)</string>
 </resources>

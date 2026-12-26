@@ -193,11 +193,25 @@ public:
             *err = "memfd_create: " + code_loader_detail::errno_text();
             return false;
         }
-        if (write(fd_, so.data(), so.size()) != static_cast<ssize_t>(so.size())) {
-            *err = "memfd write: " + code_loader_detail::errno_text();
-            close(fd_);
-            fd_ = -1;
-            return false;
+        {
+            std::size_t off = 0;
+            while (off < so.size()) {
+                const ssize_t n = write(fd_, so.data() + off, so.size() - off);
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    *err = "memfd write: " + code_loader_detail::errno_text();
+                    close(fd_);
+                    fd_ = -1;
+                    return false;
+                }
+                if (n == 0) {
+                    *err = "memfd write: short write";
+                    close(fd_);
+                    fd_ = -1;
+                    return false;
+                }
+                off += static_cast<std::size_t>(n);
+            }
         }
 #if defined(__ANDROID__)
         android_dlextinfo info{};
@@ -239,7 +253,8 @@ public:
         std::memcpy(&eh, so.data(), sizeof(eh));
         if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64 ||
             eh.e_type != ET_DYN || eh.e_phentsize != sizeof(Elf64_Phdr) ||
-            eh.e_phoff + static_cast<std::uint64_t>(eh.e_phnum) * sizeof(Elf64_Phdr) > so.size()) {
+            eh.e_phoff > so.size() ||
+            static_cast<std::uint64_t>(eh.e_phnum) * sizeof(Elf64_Phdr) > so.size() - eh.e_phoff) {
             *err = "not a 64-bit ELF shared object";
             return false;
         }
@@ -249,8 +264,16 @@ public:
         std::uint64_t hi = 0;
         for (const Elf64_Phdr& p : ph) {
             if (p.p_type == PT_LOAD) {
+                if (p.p_filesz > p.p_memsz || p.p_vaddr > ~std::uint64_t{0} - p.p_memsz) {
+                    *err = "invalid PT_LOAD segment bounds";
+                    return false;
+                }
                 hi = std::max<std::uint64_t>(hi, p.p_vaddr + p.p_memsz);
             }
+        }
+        if (hi == 0 || hi > ~std::uint64_t{0} - (page - 1)) {
+            *err = "invalid ELF image span";
+            return false;
         }
         const std::size_t alloc_size = static_cast<std::size_t>((hi + page - 1) & ~(page - 1));
         void* mapped = mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -295,7 +318,7 @@ public:
             if (p.p_type != PT_LOAD) {
                 continue;
             }
-            if (p.p_offset + p.p_filesz > so.size()) {
+            if (p.p_offset > so.size() || p.p_filesz > so.size() - p.p_offset) {
                 *err = "segment past end of file";
                 cleanup_on_error();
                 return false;
@@ -305,7 +328,7 @@ public:
         if (dyn != nullptr) {
             std::uint64_t rela = 0;
             std::uint64_t relasz = 0;
-            for (std::uint64_t off = dyn->p_vaddr; off + sizeof(Elf64_Dyn) <= hi; off += sizeof(Elf64_Dyn)) {
+            for (std::uint64_t off = dyn->p_vaddr; off <= hi && hi - off >= sizeof(Elf64_Dyn); off += sizeof(Elf64_Dyn)) {
                 Elf64_Dyn d{};
                 std::memcpy(&d, base + off, sizeof(d));
                 if (d.d_tag == DT_NULL) {
@@ -321,6 +344,11 @@ public:
                     return false;
                 }
             }
+            if (relasz != 0 && (rela > alloc_size || relasz > alloc_size - rela)) {
+                *err = "relocation table out of bounds";
+                cleanup_on_error();
+                return false;
+            }
             for (std::uint64_t r = 0; r + sizeof(Elf64_Rela) <= relasz; r += sizeof(Elf64_Rela)) {
                 Elf64_Rela rel{};
                 std::memcpy(&rel, base + rela + r, sizeof(rel));
@@ -330,25 +358,41 @@ public:
                     cleanup_on_error();
                     return false;
                 }
+                if (rel.r_offset > alloc_size || alloc_size - rel.r_offset < 8U) {
+                    *err = "relocation offset out of bounds";
+                    cleanup_on_error();
+                    return false;
+                }
                 const std::uint64_t v = reinterpret_cast<std::uint64_t>(base) +
                                         static_cast<std::uint64_t>(rel.r_addend);
                 std::memcpy(base + rel.r_offset, &v, 8);
             }
         }
         parse_elf_dynsym(so, reinterpret_cast<std::uintptr_t>(base), syms_);
+        // Merge per-page protections across all PT_LOAD segments so a read-only segment sharing a
+        // host page (e.g. 16 KiB pages on Android 15+) never strips PROT_EXEC or PROT_WRITE.
+        const std::size_t npages = alloc_size / static_cast<std::size_t>(page);
+        std::vector<int> page_prot(npages, PROT_READ);
         for (const Elf64_Phdr& p : ph) {
-            if (p.p_type != PT_LOAD) {
+            if (p.p_type != PT_LOAD || p.p_memsz == 0) {
                 continue;
             }
-            const std::uint64_t start = p.p_vaddr & ~(page - 1);
-            const std::uint64_t end = (p.p_vaddr + p.p_memsz + page - 1) & ~(page - 1);
+            const std::size_t first = static_cast<std::size_t>(p.p_vaddr / page);
+            const std::size_t last = static_cast<std::size_t>((p.p_vaddr + p.p_memsz + page - 1) / page);
             int prot = PROT_READ;
-            if ((p.p_flags & PF_X) != 0) {
-                prot |= PROT_EXEC;
-            } else if ((p.p_flags & PF_W) != 0) {
-                prot |= PROT_WRITE;
+            if ((p.p_flags & PF_X) != 0) prot |= PROT_EXEC;
+            if ((p.p_flags & PF_W) != 0) prot |= PROT_WRITE;
+            for (std::size_t pg = first; pg < last && pg < npages; ++pg) {
+                page_prot[pg] |= prot;
             }
-            if (mprotect(base + start, end - start, prot) != 0) {
+        }
+        for (std::size_t pg = 0; pg < npages;) {
+            const int prot = page_prot[pg];
+            std::size_t end_pg = pg + 1;
+            while (end_pg < npages && page_prot[end_pg] == prot) ++end_pg;
+            const std::size_t start = pg * static_cast<std::size_t>(page);
+            const std::size_t len = (end_pg - pg) * static_cast<std::size_t>(page);
+            if (mprotect(base + start, len, prot) != 0) {
                 *err = std::string("mprotect ") + ((prot & PROT_EXEC) != 0 ? "R+X" : "R/RW") +
                        ": " + code_loader_detail::errno_text();
                 cleanup_on_error();
@@ -356,8 +400,9 @@ public:
             }
             if ((prot & PROT_EXEC) != 0) {
                 __builtin___clear_cache(reinterpret_cast<char*>(base + start),
-                                        reinterpret_cast<char*>(base + end));
+                                        reinterpret_cast<char*>(base + start + len));
             }
+            pg = end_pg;
         }
         method_ = LoadMethod::OwnLoader;
         append_sym_map_entry();

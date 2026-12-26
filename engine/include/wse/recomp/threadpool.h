@@ -49,13 +49,19 @@ using Clock = std::chrono::steady_clock;
 // (100 ns units), otherwise an absolute UTC time (a time already past is due now).
 inline Clock::time_point due_from_filetime(std::int64_t ft) {
     const Clock::time_point now = Clock::now();
+    // Cap deltas to ~100 years so `* 100` never overflows int64_t nanoseconds.
+    constexpr std::int64_t kMaxTicks100ns = 31'557'600'000'000'000LL;
     if (ft < 0) {
-        return now + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds((-ft) * 100));
+        const std::uint64_t mag = static_cast<std::uint64_t>(-(ft + 1)) + 1ULL;
+        const std::int64_t clamped =
+            static_cast<std::int64_t>(std::min<std::uint64_t>(mag, static_cast<std::uint64_t>(kMaxTicks100ns)));
+        return now + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(clamped * 100LL));
     }
     const auto unix_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::system_clock::now().time_since_epoch()).count() / 100;
     const std::int64_t now_ft = unix_100ns + 116444736000000000LL;
-    return now + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(std::max<std::int64_t>(0, ft - now_ft) * 100));
+    const std::int64_t delta = ft > now_ft ? std::min<std::int64_t>(ft - now_ft, kMaxTicks100ns) : 0LL;
+    return now + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(delta * 100LL));
 }
 
 struct Item {
@@ -63,6 +69,7 @@ struct Item {
     std::uint64_t callback = 0;
     std::uint64_t context = 0;
     std::uint64_t self = 0;  // the PTP_TIMER / PTP_WAIT / wait handle the guest holds
+    std::uint64_t queue = 0;  // owning timer queue handle (Kind::queue_timer)
     bool armed = false;
     bool closing = false;
     std::uint64_t generation = 0;  // bumped by every Set*: a wait in progress restarts
@@ -98,9 +105,17 @@ public:
             items_.clear();
             kernel_.changed().notify_all();
         }
-        for (Host& h : hosts_) {
-            if (h.thread.joinable()) {
-                h.thread.join();
+        for (;;) {
+            std::vector<Host> hosts;
+            {
+                std::lock_guard<std::mutex> lock(hosts_m_);
+                hosts.swap(hosts_);
+            }
+            if (hosts.empty()) break;
+            for (Host& h : hosts) {
+                if (h.thread.joinable()) {
+                    h.thread.join();
+                }
             }
         }
     }
@@ -129,14 +144,14 @@ public:
         bind("RegisterWaitForSingleObject", [this](CpuState& s) { register_wait(s); });
         bind("UnregisterWait", [this](CpuState& s) { unregister(s, 0, false); });
         bind("UnregisterWaitEx", [this](CpuState& s) { unregister(s, win64_arg(s, 1), true); });
-        // Timer queues: one queue object per call (the timers do not depend on it).
+        // Timer queues: track timers per queue so DeleteTimerQueue(Ex) cancels and drains them.
         bind("CreateTimerQueue", [this](CpuState& s) {
             std::lock_guard<std::mutex> lock(kernel_.mutex());
             next_queue_ += 16;
             win64_return(s, next_queue_);
         });
-        bind("DeleteTimerQueue", [](CpuState& s) { win64_return(s, 1); });
-        bind("DeleteTimerQueueEx", [](CpuState& s) { win64_return(s, 1); });
+        bind("DeleteTimerQueue", [this](CpuState& s) { delete_queue(s, win64_arg(s, 0), 0); });
+        bind("DeleteTimerQueueEx", [this](CpuState& s) { delete_queue(s, win64_arg(s, 0), win64_arg(s, 1)); });
         bind("CreateTimerQueueTimer", [this](CpuState& s) { create_queue_timer(s); });
         bind("ChangeTimerQueueTimer", [this](CpuState& s) { change_queue_timer(s); });
         bind("DeleteTimerQueueTimer", [this](CpuState& s) { delete_queue_timer(s); });
@@ -198,12 +213,17 @@ private:
             }
             std::uint32_t wait_result = kernel::kWaitObject0;
             if (item->kind == Item::Kind::timer || item->kind == Item::Kind::queue_timer) {
-                if (Clock::now() < item->due) {
+                const Clock::time_point now = Clock::now();
+                if (now < item->due) {
                     (void)kernel_.wait_changed_until(lock, item->due);
                     continue;
                 }
                 if (item->period_ms != 0) {
-                    item->due += std::chrono::milliseconds(item->period_ms);
+                    const auto period = std::chrono::milliseconds(item->period_ms);
+                    item->due += period;
+                    if (item->due < now) {
+                        item->due = now + period;
+                    }
                 } else {
                     item->armed = false;
                 }
@@ -213,8 +233,10 @@ private:
                 std::uint32_t ms = item->timeout_ms;
                 if (ms != kernel::kInfinite && item->kind == Item::Kind::wait) {
                     const auto left = item->wait_deadline - Clock::now();
-                    ms = static_cast<std::uint32_t>(std::max<std::int64_t>(
-                        0, std::chrono::duration_cast<std::chrono::milliseconds>(left).count()));
+                    const std::int64_t left_ms = std::max<std::int64_t>(
+                        0, std::chrono::duration_cast<std::chrono::milliseconds>(left).count());
+                    ms = static_cast<std::uint32_t>(
+                        std::min<std::int64_t>(left_ms, static_cast<std::int64_t>(kernel::kInfinite - 1U)));
                 }
                 lock.unlock();
                 const std::function<bool()> stop = [&] { return item->closing || item->generation != gen; };
@@ -358,6 +380,7 @@ private:
         }
         auto item = std::make_shared<Item>();
         item->kind = Item::Kind::queue_timer;
+        item->queue = win64_arg(s, 1);
         item->callback = win64_arg(s, 2);
         item->context = win64_arg(s, 3);
         item->due = Clock::now() + std::chrono::milliseconds(static_cast<std::uint32_t>(win64_arg(s, 4)));
@@ -368,6 +391,42 @@ private:
         }
         item->armed = true;
         kernel::detail::put<std::uint64_t>(out, start(item));
+        win64_return(s, 1);
+    }
+
+    void delete_queue(CpuState& s, std::uint64_t queue, std::uint64_t completion) {
+        if (queue == 0) {
+            teb::set_error(s, kernel::kErrorInvalidHandle);
+            win64_return(s, 0);
+            return;
+        }
+        std::vector<std::shared_ptr<Item>> doomed;
+        const std::uint32_t me = tid_of(s);
+        {
+            std::unique_lock<std::mutex> lock(kernel_.mutex());
+            for (auto it = items_.begin(); it != items_.end();) {
+                if (it->second->kind == Item::Kind::queue_timer && it->second->queue == queue) {
+                    it->second->closing = true;
+                    doomed.push_back(it->second);
+                    it = items_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (!doomed.empty()) {
+                kernel_.changed().notify_all();
+            }
+            if (completion != 0) {
+                for (const auto& item : doomed) {
+                    if (item->worker_tid != me) {
+                        kernel_.wait_changed(lock, [&] { return item->running == 0; });
+                    }
+                }
+            }
+        }
+        if (completion != 0 && completion != kInvalidHandle) {
+            (void)kernel_.signal_event(s, completion);
+        }
         win64_return(s, 1);
     }
 

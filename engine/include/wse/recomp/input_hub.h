@@ -174,11 +174,19 @@ inline constexpr std::int32_t kGameScreenWindowCount = 38;
 // beyond `end[-1]`).
 inline std::int32_t top_open_window(const std::uint8_t* game_screen) noexcept {
     if (game_screen == nullptr) return -1;
-    std::uint64_t begin = 0;
-    std::uint64_t end = 0;
-    std::memcpy(&begin, game_screen + kGameScreenOpenWindowsBegin, sizeof(begin));
-    std::memcpy(&end, game_screen + kGameScreenOpenWindowsEnd, sizeof(end));
-    if (begin < 0x10000U || end <= begin || ((end - begin) % sizeof(std::int32_t)) != 0U ||
+    std::uint64_t begin_raw = 0;
+    std::uint64_t end_raw = 0;
+    std::memcpy(&begin_raw, game_screen + kGameScreenOpenWindowsBegin, sizeof(begin_raw));
+    std::memcpy(&end_raw, game_screen + kGameScreenOpenWindowsEnd, sizeof(end_raw));
+    // Strip ARM64 TBI / Scudo top-byte tags while rejecting mismatched tags (torn reallocation),
+    // non-canonical user addresses, and misaligned pointers before dereferencing.
+    if ((begin_raw >> 56U) != (end_raw >> 56U)) return -1;
+    const std::uint64_t begin = begin_raw & 0x00FFFFFFFFFFFFFFULL;
+    const std::uint64_t end = end_raw & 0x00FFFFFFFFFFFFFFULL;
+    constexpr std::uint64_t kMaxCanonicalUserAddr = 0x0000800000000000ULL;
+    if (begin < 0x10000ULL || begin >= kMaxCanonicalUserAddr || end > kMaxCanonicalUserAddr ||
+        (begin & (sizeof(std::int32_t) - 1U)) != 0U || end <= begin ||
+        ((end - begin) % sizeof(std::int32_t)) != 0U ||
         (end - begin) > 256U * sizeof(std::int32_t)) {
         return -1;
     }
@@ -608,6 +616,7 @@ public:
     void set_window_msg_sink(PostWindowMsgFn fn) {
         const std::lock_guard<std::mutex> lock(m_);
         post_msg_ = std::move(fn);
+        outbound_msgs_.clear();
     }
     void set_ui_action_sink(UiActionFn fn) {
         const std::lock_guard<std::mutex> lock(m_);
@@ -620,28 +629,37 @@ public:
 
     // ---- Configuration & Mod Auto-Detection ----
     void set_config(const TouchControlConfig& cfg) {
-        const std::lock_guard<std::mutex> lock(m_);
-        cfg_ = cfg;
-        clamp_and_sync_config_locked();
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            cfg_ = cfg;
+            clamp_and_sync_config_locked();
+        }
+        drain_window_msgs();
     }
     template <typename Fn>
     void update_config(Fn&& fn) {
-        const std::lock_guard<std::mutex> lock(m_);
-        fn(cfg_);
-        clamp_and_sync_config_locked();
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            fn(cfg_);
+            clamp_and_sync_config_locked();
+        }
+        drain_window_msgs();
     }
     void set_theme(const TouchThemeColors& theme) {
         const std::lock_guard<std::mutex> lock(m_);
         cfg_.theme = theme;
     }
     void set_gamepad_config(bool enabled, float deadzone, float sensitivity) {
-        const std::lock_guard<std::mutex> lock(m_);
-        cfg_.gamepad_enabled = enabled;
-        cfg_.gamepad_deadzone = std::clamp(deadzone, 0.05F, 0.45F);
-        cfg_.gamepad_sensitivity = std::clamp(sensitivity, 0.25F, 2.5F);
-        if (!enabled) {
-            release_gamepad_state_locked();
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            cfg_.gamepad_enabled = enabled;
+            cfg_.gamepad_deadzone = std::clamp(deadzone, 0.05F, 0.45F);
+            cfg_.gamepad_sensitivity = std::clamp(sensitivity, 0.25F, 2.5F);
+            if (!enabled) {
+                release_gamepad_state_locked();
+            }
         }
+        drain_window_msgs();
     }
     [[nodiscard]] TouchControlConfig config() const {
         const std::lock_guard<std::mutex> lock(m_);
@@ -670,18 +688,13 @@ public:
 
     // Releases all held touches, stick keys, physical keys, mouse buttons, and modifiers (called on app pause).
     void release_all() {
-        PostWindowMsgFn sink;
-        int cx = 0;
-        int cy = 0;
-        bool release_lmb = false;
-        bool release_rmb = false;
-        bool release_mmb = false;
-        std::vector<std::pair<std::uint32_t, std::uint64_t>> released_vks;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            sink = post_msg_;
-            cx = cursor_x_;
-            cy = cursor_y_;
+            const int cx = cursor_x_;
+            const int cy = cursor_y_;
+            bool release_lmb = false;
+            bool release_rmb = false;
+            bool release_mmb = false;
             relative_cursor_read_ = false;
             touches_.clear();
             if (menu_preview_.active) {
@@ -711,6 +724,11 @@ public:
                     b.pressed = false;
                     if (b.dik_code != 0U) set_key_locked(b.dik_code, false);
                 }
+                if (b.action == OverlayActionKind::key_toggle && b.latched &&
+                    b.dik_code != dik::kLCtrl && b.dik_code != dik::kLShift && b.dik_code != dik::kLAlt) {
+                    b.latched = false;
+                    if (b.dik_code != 0U) set_key_locked(b.dik_code, false);
+                }
             }
             for (int mb = 0; mb < 8; ++mb) {
                 if (mouse_buttons_[static_cast<std::size_t>(mb)] != 0U) {
@@ -726,9 +744,11 @@ public:
             tap_rmb_ = false;
             tap_ctrl_ = false;
             two_finger_rmb_ = false;
+            two_finger_gesture_active_ = false;
+            map_look_rmb_ = false;
             map_last_tap_valid_ = false;
             clear_map_pan_keys_locked();
-            release_gamepad_state_locked();
+            release_gamepad_state_locked(false, false);
             radial_mode_ = RadialMode::none;
             radial_pointer_ = -1;
             radial_open_ = false;
@@ -762,20 +782,16 @@ public:
             for (std::size_t k = 1U; k < held_phys_dik_vk_.size(); ++k) {
                 if (held_phys_dik_vk_[k] != 0U) {
                     const auto dik = static_cast<std::uint8_t>(k);
-                    released_vks.emplace_back(held_phys_dik_vk_[k], make_key_lparam(dik, false, true));
+                    enqueue_window_msg_locked(0x0101U, held_phys_dik_vk_[k], make_key_lparam(dik, false, true));  // WM_KEYUP
                     held_phys_dik_vk_[k] = 0U;
                 }
             }
+            if (release_lmb) enqueue_window_msg_locked(0x0202U, 0U, pack_lparam(cx, cy));
+            if (release_rmb) enqueue_window_msg_locked(0x0205U, 0U, pack_lparam(cx, cy));
+            if (release_mmb) enqueue_window_msg_locked(0x0208U, 0U, pack_lparam(cx, cy));
             recompute_modifiers_locked();
         }
-        if (sink) {
-            for (const auto& kv : released_vks) {
-                sink(0x0101U, kv.first, kv.second);  // WM_KEYUP
-            }
-            if (release_lmb) sink(0x0202U, 0U, pack_lparam(cx, cy));
-            if (release_rmb) sink(0x0205U, 0U, pack_lparam(cx, cy));
-            if (release_mmb) sink(0x0208U, 0U, pack_lparam(cx, cy));
-        }
+        drain_window_msgs();
     }
 
     void set_safe_area(const wse::platform::SafeAreaInsets& insets) {
@@ -1435,6 +1451,7 @@ public:
         if (vis_changed && ui_sink) {
             ui_sink(visible ? "cursor_visible" : "cursor_hidden");
         }
+        drain_window_msgs();
     }
 
     [[nodiscard]] bool cursor_visible() const {
@@ -1443,63 +1460,67 @@ public:
     }
 
     void set_inferred_scene(TouchScene s) {
-        const std::lock_guard<std::mutex> lock(m_);
-        last_inferred_scene_ = s;
-        if (s != TouchScene::battle && s != TouchScene::orders) {
-            inferred_ui_scene_ = s;
-        }
-        if (force_cursor_mode_) {
-            const TouchScene prev = scene_;
-            scene_ = TouchScene::screens;
-            if (scene_ != prev) {
-                on_scene_changed_locked(prev, scene_);
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            last_inferred_scene_ = s;
+            if (s != TouchScene::battle && s != TouchScene::orders) {
+                inferred_ui_scene_ = s;
             }
-            return;
-        }
-        if (!manual_scene_override_) {
-            // When mbTacticalWindow (battle) is on top but the game is showing the mouse cursor
-            // (e.g. Viking Conquest's 3D settlement menu, Backspace tactical map, or any mod's
-            // interactive in-scene presentation), stay in cursor-tap UI mode instead of covering
-            // the menu with battle controls. Preserve the active Orders HUD (`TouchScene::orders`)
-            // across battle frames until the player taps Back, opens a cursor UI, or leaves battle.
-            const TouchScene effective =
-                (s == TouchScene::battle && cursor_visible_)
-                    ? TouchScene::screens
-                    : ((s == TouchScene::battle && scene_ == TouchScene::orders) ? TouchScene::orders : s);
-            const TouchScene prev = scene_;
-            scene_ = effective;
-            if (effective == TouchScene::battle || effective == TouchScene::orders) {
-                reset_menu_zoom_locked();
+            if (force_cursor_mode_) {
+                const TouchScene prev = scene_;
+                scene_ = TouchScene::screens;
+                if (scene_ != prev) {
+                    on_scene_changed_locked(prev, scene_);
+                }
+            } else if (!manual_scene_override_) {
+                // When mbTacticalWindow (battle) is on top but the game is showing the mouse cursor
+                // (e.g. Viking Conquest's 3D settlement menu, Backspace tactical map, or any mod's
+                // interactive in-scene presentation), stay in cursor-tap UI mode instead of covering
+                // the menu with battle controls. Preserve the active Orders HUD (`TouchScene::orders`)
+                // across battle frames until the player taps Back, opens a cursor UI, or leaves battle.
+                const TouchScene effective =
+                    (s == TouchScene::battle && cursor_visible_)
+                        ? TouchScene::screens
+                        : ((s == TouchScene::battle && scene_ == TouchScene::orders) ? TouchScene::orders : s);
+                const TouchScene prev = scene_;
+                scene_ = effective;
+                if (effective == TouchScene::battle || effective == TouchScene::orders) {
+                    reset_menu_zoom_locked();
+                }
+                if (scene_ != prev) {
+                    on_scene_changed_locked(prev, scene_);
+                }
             }
-            if (scene_ != prev) {
-                on_scene_changed_locked(prev, scene_);
-            }
         }
+        drain_window_msgs();
     }
 
     // Escape hatch from the in-game Quick Options menu: hides battle/map buttons and forces
     // plain cursor-tap input even if a mod shows a custom clickable UI with the cursor hidden.
     void set_force_cursor_mode(bool enabled) {
-        const std::lock_guard<std::mutex> lock(m_);
-        if (force_cursor_mode_ == enabled) return;
-        force_cursor_mode_ = enabled;
-        const TouchScene prev = scene_;
-        if (enabled) {
-            manual_scene_override_ = false;
-            scene_ = TouchScene::screens;
-        } else if (!manual_scene_override_) {
-            const TouchScene target =
-                (last_inferred_scene_ == TouchScene::battle)
-                    ? (cursor_visible_ ? TouchScene::screens : TouchScene::battle)
-                    : inferred_ui_scene_;
-            scene_ = target;
-            if (target == TouchScene::battle || target == TouchScene::orders) {
-                reset_menu_zoom_locked();
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            if (force_cursor_mode_ == enabled) return;
+            force_cursor_mode_ = enabled;
+            const TouchScene prev = scene_;
+            if (enabled) {
+                manual_scene_override_ = false;
+                scene_ = TouchScene::screens;
+            } else if (!manual_scene_override_) {
+                const TouchScene target =
+                    (last_inferred_scene_ == TouchScene::battle)
+                        ? (cursor_visible_ ? TouchScene::screens : TouchScene::battle)
+                        : inferred_ui_scene_;
+                scene_ = target;
+                if (target == TouchScene::battle || target == TouchScene::orders) {
+                    reset_menu_zoom_locked();
+                }
+            }
+            if (scene_ != prev) {
+                on_scene_changed_locked(prev, scene_);
             }
         }
-        if (scene_ != prev) {
-            on_scene_changed_locked(prev, scene_);
-        }
+        drain_window_msgs();
     }
 
     [[nodiscard]] bool force_cursor_mode() const {
@@ -1686,8 +1707,6 @@ public:
 
     void inject_key(std::uint8_t dik_code, bool down, std::uint32_t vk_code = 0U, bool switch_input_mode = true) {
         record_session_input(SessionEventTag::input_key, static_cast<std::int32_t>(dik_code), down ? 1 : 0);
-        PostWindowMsgFn sink;
-        std::uint64_t lparam = 0U;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (switch_input_mode) {
@@ -1695,7 +1714,7 @@ public:
                 input_mode_ = ActiveInputMode::keyboard_mouse;
             }
             const bool was_down = (dik_code != 0U && keys_[dik_code] != 0U);
-            lparam = make_key_lparam(dik_code, down, was_down);
+            const std::uint64_t lparam = make_key_lparam(dik_code, down, was_down);
             if (dik_code == dik::kLCtrl) {
                 phys_ctrl_ = down;
                 recompute_modifiers_locked();
@@ -1711,11 +1730,11 @@ public:
             if (dik_code != 0U && vk_code != 0U) {
                 held_phys_dik_vk_[dik_code] = down ? vk_code : 0U;
             }
-            sink = post_msg_;
+            if (vk_code != 0U) {
+                enqueue_window_msg_locked(down ? 0x0100U : 0x0101U, vk_code, lparam);  // WM_KEYDOWN / WM_KEYUP
+            }
         }
-        if (sink && vk_code != 0U) {
-            sink(down ? 0x0100U : 0x0101U, vk_code, lparam);  // WM_KEYDOWN / WM_KEYUP
-        }
+        drain_window_msgs();
     }
 
     // Injects a single character directly into USER32 `WM_CHAR` for physical keyboard typing
@@ -1723,14 +1742,12 @@ public:
     // pairs on Backspace and Enter.
     void inject_char(std::uint32_t codepoint, std::uint8_t dik_code = 0U) {
         if (codepoint == 0U || codepoint > 0xFFFFU) return;
-        PostWindowMsgFn sink;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            sink = post_msg_;
+            const std::uint64_t lp = 1ULL | (static_cast<std::uint64_t>(dik_code & 0x7FU) << 16U);
+            enqueue_window_msg_locked(0x0102U, codepoint, lp);  // WM_CHAR
         }
-        if (!sink) return;
-        const std::uint64_t lp = 1ULL | (static_cast<std::uint64_t>(dik_code & 0x7FU) << 16U);
-        sink(0x0102U, codepoint, lp);  // WM_CHAR
+        drain_window_msgs();
     }
 
     // Injects UTF-16 / ASCII text from Android's soft keyboard or physical keyboard into USER32 `WM_CHAR`
@@ -1738,11 +1755,9 @@ public:
     // Warband keeps only a single `WM_CHAR` slot per frame, so multi-character strings / rapid bursts are
     // paced one codepoint per presented frame while delivering the first character immediately when idle.
     void inject_text_utf8(std::string_view utf8) {
-        PostWindowMsgFn sink;
-        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> immediate_msgs;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            sink = post_msg_;
+            std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> immediate_msgs;
             std::size_t i = 0U;
             while (i < utf8.size() && pending_text_cps_.size() < 1024U) {
                 std::uint32_t cp = 0U;
@@ -1777,19 +1792,15 @@ public:
                     text_char_sent_this_frame_ = true;
                 }
             }
-        }
-        if (sink) {
             for (const auto& ev : immediate_msgs) {
-                sink(ev.first, ev.second.first, ev.second.second);
+                enqueue_window_msg_locked(ev.first, ev.second.first, ev.second.second);
             }
         }
+        drain_window_msgs();
     }
 
     void inject_mouse_move_abs(int x, int y) {
         record_session_input(SessionEventTag::input_mouse_abs, x, y);
-        PostWindowMsgFn sink;
-        int cx = 0;
-        int cy = 0;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
@@ -1802,21 +1813,13 @@ public:
             add_mouse_delta_float_locked(static_cast<float>(nx - cursor_x_), static_cast<float>(ny - cursor_y_));
             cursor_x_ = nx;
             cursor_y_ = ny;
-            cx = cursor_x_;
-            cy = cursor_y_;
-            sink = post_msg_;
+            enqueue_window_msg_locked(0x0200U, 0U, pack_lparam(cursor_x_, cursor_y_));  // WM_MOUSEMOVE
         }
-        if (sink) {
-            sink(0x0200U, 0U, pack_lparam(cx, cy));  // WM_MOUSEMOVE
-        }
+        drain_window_msgs();
     }
 
     void inject_mouse_delta(int dx, int dy) {
         record_session_input(SessionEventTag::input_mouse_delta, dx, dy);
-        PostWindowMsgFn sink;
-        int cx = 0;
-        int cy = 0;
-        bool emit_move = false;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
@@ -1830,69 +1833,54 @@ public:
             push_mouse_event_locked(0U, static_cast<std::uint32_t>(dx));
             push_mouse_event_locked(4U, static_cast<std::uint32_t>(dy));
             const bool moved_cursor = advance_relative_cursor_locked(dx, dy);
-            emit_move = moved_cursor && cursor_visible_;
-            cx = cursor_x_;
-            cy = cursor_y_;
-            sink = post_msg_;
+            if (moved_cursor && cursor_visible_) {
+                enqueue_window_msg_locked(0x0200U, 0U, pack_lparam(cursor_x_, cursor_y_));  // WM_MOUSEMOVE
+            }
         }
-        if (emit_move && sink) {
-            sink(0x0200U, 0U, pack_lparam(cx, cy));  // WM_MOUSEMOVE
-        }
+        drain_window_msgs();
     }
 
     void inject_mouse_button(int button, bool down) {
         record_session_input(SessionEventTag::input_mouse_btn, button, down ? 1 : 0);
-        PostWindowMsgFn sink;
-        int cx = 0;
-        int cy = 0;
         {
             const std::lock_guard<std::mutex> lock(m_);
             if (input_mode_ == ActiveInputMode::gamepad) release_gamepad_state_locked();
             input_mode_ = ActiveInputMode::keyboard_mouse;
             set_mouse_button_locked(button, down);
-            cx = cursor_x_;
-            cy = cursor_y_;
-            sink = post_msg_;
-        }
-        if (sink) {
             std::uint32_t msg = 0U;
-            if (button == 0) msg = down ? 0x0201U : 0x0202U;       // WM_LBUTTONDOWN / UP
-            else if (button == 1) msg = down ? 0x0204U : 0x0205U;  // WM_RBUTTONDOWN / UP
-            else if (button == 2) msg = down ? 0x0207U : 0x0208U;  // WM_MBUTTONDOWN / UP
+            std::uint64_t wp = 0U;
+            if (button == 0) { msg = down ? 0x0201U : 0x0202U; wp = down ? 1U : 0U; }          // WM_LBUTTONDOWN / UP
+            else if (button == 1) { msg = down ? 0x0204U : 0x0205U; wp = down ? 2U : 0U; }     // WM_RBUTTONDOWN / UP
+            else if (button == 2) { msg = down ? 0x0207U : 0x0208U; wp = down ? 0x10U : 0U; }  // WM_MBUTTONDOWN / UP
             if (msg != 0U) {
-                sink(msg, down ? 1U : 0U, pack_lparam(cx, cy));
+                enqueue_window_msg_locked(msg, wp, pack_lparam(cursor_x_, cursor_y_));
             }
         }
+        drain_window_msgs();
     }
 
     void inject_mouse_wheel(int wheel_delta) {
         record_session_input(SessionEventTag::input_mouse_wheel, wheel_delta, 0);
-        PostWindowMsgFn sink;
-        int cx = 0;
-        int cy = 0;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            mouse_dz_ += wheel_delta;
+            mouse_dz_ = static_cast<int>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(mouse_dz_) + wheel_delta,
+                std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
             push_mouse_event_locked(8U, static_cast<std::uint32_t>(wheel_delta));
-            cx = cursor_x_;
-            cy = cursor_y_;
-            sink = post_msg_;
-        }
-        if (sink) {
             const auto wp = static_cast<std::uint64_t>(static_cast<std::uint16_t>(wheel_delta)) << 16U;
-            sink(0x020AU, wp, pack_lparam(cx, cy));  // WM_MOUSEWHEEL
+            enqueue_window_msg_locked(0x020AU, wp, pack_lparam(cursor_x_, cursor_y_));  // WM_MOUSEWHEEL
         }
+        drain_window_msgs();
     }
 
     // ---- Gamepad (XInput + full native Battle / Campaign Map / UI translation) ----
     void update_gamepad(std::uint32_t user_index, const XInputPadState& state) {
         if (user_index >= 4U) return;
-        PostWindowMsgFn msg_sink;
         UiActionFn ui_sink;
         std::string triggered_ui_action;
-        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> queued_msgs;
         {
             const std::lock_guard<std::mutex> lock(m_);
+            std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> queued_msgs;
             const XInputPadState prev = pads_[user_index];
             pads_[user_index] = state;
             pads_[user_index].packet_number = prev.packet_number + 1U;
@@ -1915,7 +1903,6 @@ public:
             }
 
             if (user_index == 0U) {
-                msg_sink = post_msg_;
                 ui_sink = on_ui_action_;
                 if (!state.connected || !cfg_.gamepad_enabled) {
                     release_gamepad_state_locked();
@@ -1923,12 +1910,11 @@ public:
                     translate_gamepad_buttons_locked(prev, state, queued_msgs, triggered_ui_action);
                 }
             }
-        }
-        if (msg_sink) {
             for (const auto& ev : queued_msgs) {
-                msg_sink(ev.first, ev.second.first, ev.second.second);
+                enqueue_window_msg_locked(ev.first, ev.second.first, ev.second.second);
             }
         }
+        drain_window_msgs();
         if (ui_sink && !triggered_ui_action.empty()) {
             ui_sink(triggered_ui_action);
         }
@@ -1959,14 +1945,8 @@ public:
     // ---- Android Multi-Touch Input (`action`: 0=DOWN, 1=UP, 2=MOVE, 3=CANCEL) ----
     void on_touch_event(int pointer_id, int action, float x_px, float y_px) {
         record_session_input(SessionEventTag::input_touch, pointer_id, action, x_px, y_px);
-        PostWindowMsgFn msg_sink;
         UiActionFn ui_sink;
         std::string triggered_ui_action;
-        int move_cx = -1;
-        int move_cy = -1;
-        int flush_btn = -1;
-        int flush_cx = 0;
-        int flush_cy = 0;
 
         {
             const std::lock_guard<std::mutex> lock(m_);
@@ -2012,27 +1992,31 @@ public:
                 } else if (action != 2 && pointer_id == edit_drag_pointer_) {
                     edit_drag_pointer_ = -1;
                 }
-                return;
+            } else {
+                int move_cx = -1;
+                int move_cy = -1;
+                int flush_btn = -1;
+                int flush_cx = 0;
+                int flush_cy = 0;
+                if (action == 0) {  // DOWN
+                    handle_pointer_down_locked(pointer_id, bx, by, nx, ny, triggered_ui_action,
+                                               move_cx, move_cy, flush_btn, flush_cx, flush_cy);
+                } else if (action == 2) {  // MOVE
+                    handle_pointer_move_locked(pointer_id, bx, by, nx, ny, triggered_ui_action, move_cx, move_cy);
+                } else {  // UP (1) or CANCEL (3)
+                    handle_pointer_up_locked(pointer_id, bx, by, action == 3, triggered_ui_action, move_cx, move_cy);
+                }
+                if (flush_btn >= 0) {
+                    enqueue_window_msg_locked(flush_btn == 1 ? 0x0205U : 0x0202U, 0U, pack_lparam(flush_cx, flush_cy));
+                }
+                if (move_cx >= 0 && move_cy >= 0) {
+                    enqueue_window_msg_locked(0x0200U, 0U, pack_lparam(move_cx, move_cy));
+                }
+                ui_sink = on_ui_action_;
             }
-
-            if (action == 0) {  // DOWN
-                handle_pointer_down_locked(pointer_id, bx, by, nx, ny, triggered_ui_action,
-                                           move_cx, move_cy, flush_btn, flush_cx, flush_cy);
-            } else if (action == 2) {  // MOVE
-                handle_pointer_move_locked(pointer_id, bx, by, nx, ny, triggered_ui_action, move_cx, move_cy);
-            } else {  // UP (1) or CANCEL (3)
-                handle_pointer_up_locked(pointer_id, bx, by, action == 3, triggered_ui_action, move_cx, move_cy);
-            }
-            msg_sink = post_msg_;
-            ui_sink = on_ui_action_;
         }
 
-        if (msg_sink && flush_btn >= 0) {
-            msg_sink(flush_btn == 1 ? 0x0205U : 0x0202U, 0U, pack_lparam(flush_cx, flush_cy));
-        }
-        if (msg_sink && move_cx >= 0 && move_cy >= 0) {
-            msg_sink(0x0200U, 0U, pack_lparam(move_cx, move_cy));
-        }
+        drain_window_msgs();
         if (ui_sink && !triggered_ui_action.empty()) {
             ui_sink(triggered_ui_action);
         }
@@ -2041,11 +2025,9 @@ public:
     // Advances the two-phase cursor tap/drop state machine, radial wheel hold reveal,
     // multi-key order macros, and easy-dismount micro-sequence once per presented frame.
     void tick_frame() {
-        PostWindowMsgFn sink;
-        std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> queued_msgs;
         {
             const std::lock_guard<std::mutex> lock(m_);
-            sink = post_msg_;
+            std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>> queued_msgs;
 
             const std::uint32_t now = now_ms_locked();
             float dt_scale = 1.0F;
@@ -2205,12 +2187,12 @@ public:
                 pulse_release_alt_ = false;
                 recompute_modifiers_locked();
             }
-        }
-        if (sink) {
+
             for (const auto& ev : queued_msgs) {
-                sink(ev.first, ev.second.first, ev.second.second);
+                enqueue_window_msg_locked(ev.first, ev.second.first, ev.second.second);
             }
         }
+        drain_window_msgs();
     }
 
     // ---- Consumer APIs for Shims (DirectInput 8, USER32, XInput 1.3) ----
@@ -2329,9 +2311,12 @@ public:
 
     // Controller editor bindings for the running module (see parse_pad_bindings).
     void set_gamepad_bindings(const PadBindings& b) {
-        const std::lock_guard<std::mutex> lock(m_);
-        release_gamepad_state_locked();
-        pad_bind_ = b;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            release_gamepad_state_locked();
+            pad_bind_ = b;
+        }
+        drain_window_msgs();
     }
 
     // ---- Full-Resolution Procedural Touch Overlay Builder (Zero Per-Frame Allocations) ----
@@ -2713,8 +2698,12 @@ private:
         const float uh = h * (1.0F - safe_area_.top - safe_area_.bottom);
         const float short_side = std::min(w, h);
         out_r = std::max(14.0F, 0.5F * short_side * btn.size_short * cfg_.button_scale * aspect_button_scale(uw, uh));
-        out_cx = std::clamp(left + btn.nx * uw, left + out_r + 4.0F, left + uw - out_r - 4.0F);
-        out_cy = std::clamp(top + btn.ny * uh, top + out_r + 4.0F, top + uh - out_r - 4.0F);
+        const float x_lo = left + out_r + 4.0F;
+        const float x_hi = left + uw - out_r - 4.0F;
+        const float y_lo = top + out_r + 4.0F;
+        const float y_hi = top + uh - out_r - 4.0F;
+        out_cx = (x_lo <= x_hi) ? std::clamp(left + btn.nx * uw, x_lo, x_hi) : (left + 0.5F * uw);
+        out_cy = (y_lo <= y_hi) ? std::clamp(top + btn.ny * uh, y_lo, y_hi) : (top + 0.5F * uh);
     }
 
     // Maps raw screen touch pixel into game back-buffer coordinates, accounting for menu pinch-zoom.
@@ -3105,6 +3094,10 @@ private:
             map_last_tap_valid_ = false;
             clear_map_pan_keys_locked();
             two_finger_gesture_active_ = true;
+            if (map_look_rmb_) {
+                map_look_rmb_ = false;
+                set_mouse_button_locked(1, false);
+            }
             // Cancel any pending single-finger tap cleanly when second finger lands for pinch/rotate.
             if (tap_phase_ == TapPhase::hover_then_down) {
                 tap_phase_ = TapPhase::idle;
@@ -3133,6 +3126,7 @@ private:
         // Campaign Map in `Map Look` mode: single finger pans/rotates camera via RMB drag.
         if (scene_ == TouchScene::campaign_map && map_look_mode_) {
             map_last_tap_valid_ = false;
+            map_look_rmb_ = true;
             set_mouse_button_locked(1, true);
             return;
         }
@@ -3470,6 +3464,10 @@ private:
                     set_mouse_button_locked(1, false);
                     two_finger_rmb_ = false;
                 }
+                if (map_look_rmb_ && count_cursor_touches_locked() == 0U) {
+                    map_look_rmb_ = false;
+                    set_mouse_button_locked(1, false);
+                }
                 if (two_finger_gesture_active_) {
                     if (count_cursor_touches_locked() == 0U) {
                         two_finger_gesture_active_ = false;
@@ -3477,7 +3475,10 @@ private:
                     return;
                 }
                 if (scene_ == TouchScene::campaign_map && map_look_mode_) {
-                    set_mouse_button_locked(1, false);
+                    if (map_look_rmb_) {
+                        map_look_rmb_ = false;
+                        set_mouse_button_locked(1, false);
+                    }
                     return;
                 }
                 if (canceled) {
@@ -3609,6 +3610,10 @@ private:
             clear_map_pan_keys_locked();
             map_look_mode_ = !map_look_mode_;
             b.latched = map_look_mode_;
+            if (!map_look_mode_ && map_look_rmb_) {
+                map_look_rmb_ = false;
+                set_mouse_button_locked(1, false);
+            }
             break;
         case OverlayActionKind::map_camera_action:
             clear_map_pan_keys_locked();
@@ -3617,6 +3622,10 @@ private:
                 for (auto& ob : buttons_) {
                     if (ob.id == "map_look") ob.latched = false;
                 }
+            }
+            if (map_look_rmb_) {
+                map_look_rmb_ = false;
+                set_mouse_button_locked(1, false);
             }
             // Home recenters/snaps camera on the player party (Space is reserved for Rest/Pause).
             set_key_locked(dik::kHome, true);
@@ -3775,6 +3784,10 @@ private:
                 set_mouse_button_locked(1, false);
                 two_finger_rmb_ = false;
             }
+            if (map_look_rmb_) {
+                set_mouse_button_locked(1, false);
+                map_look_rmb_ = false;
+            }
             for (auto& b : buttons_) {
                 if (b.action == OverlayActionKind::map_look_toggle) b.latched = false;
             }
@@ -3806,7 +3819,7 @@ private:
             }
         }
         if (input_mode_ == ActiveInputMode::gamepad) {
-            release_gamepad_state_locked();
+            release_gamepad_state_locked(true, true);
         }
         recompute_modifiers_locked();
     }
@@ -4028,8 +4041,12 @@ private:
         const float r_out = short_side * (is_orders ? 0.195F : 0.160F) * aspect_button_scale(uw, uh);
         const float r_in = r_out * 0.34F;
         const bool pad_wheel = (radial_pointer_ == kPadRadialPointer);  // controller: screen middle
-        const float cx = std::clamp(pad_wheel ? w * 0.5F : radial_anchor_x_, r_out + 12.0F, w - r_out - 12.0F);
-        const float cy = std::clamp(pad_wheel ? h * 0.5F : radial_anchor_y_, r_out + 12.0F, h - r_out - 12.0F);
+        const float x_lo = r_out + 12.0F;
+        const float x_hi = w - r_out - 12.0F;
+        const float y_lo = r_out + 12.0F;
+        const float y_hi = h - r_out - 12.0F;
+        const float cx = (x_lo <= x_hi) ? std::clamp(pad_wheel ? w * 0.5F : radial_anchor_x_, x_lo, x_hi) : (w * 0.5F);
+        const float cy = (y_lo <= y_hi) ? std::clamp(pad_wheel ? h * 0.5F : radial_anchor_y_, y_lo, y_hi) : (h * 0.5F);
         const float step = kTwoPi / static_cast<float>(wedges);
         const float gap = 0.035F;
 
@@ -4341,7 +4358,7 @@ private:
         }
     }
 
-    void release_gamepad_state_locked() {
+    void release_gamepad_state_locked(bool post_mouse_up = true, bool suppress_held = false) {
         bool mod_dirty = false;
         for (std::size_t k = 0; k < pad_keys_.size(); ++k) {
             if (pad_keys_[k]) {
@@ -4349,8 +4366,23 @@ private:
                 pad_keys_[k] = false;
             }
         }
-        if (pad_lmb_) { set_mouse_button_locked(0, false); pad_lmb_ = false; }
-        if (pad_rmb_ || pad_rs_rmb_) { set_mouse_button_locked(1, false); pad_rmb_ = false; pad_rs_rmb_ = false; }
+        if (pad_lmb_) {
+            set_mouse_button_locked(0, false);
+            pad_lmb_ = false;
+        }
+        if (pad_lmb_wm_down_) {
+            pad_lmb_wm_down_ = false;
+            if (post_mouse_up) enqueue_window_msg_locked(0x0202U, 0U, pack_lparam(cursor_x_, cursor_y_));
+        }
+        if (pad_rmb_ || pad_rs_rmb_) {
+            set_mouse_button_locked(1, false);
+            pad_rmb_ = false;
+            pad_rs_rmb_ = false;
+        }
+        if (pad_rmb_wm_down_) {
+            pad_rmb_wm_down_ = false;
+            if (post_mouse_up) enqueue_window_msg_locked(0x0205U, 0U, pack_lparam(cursor_x_, cursor_y_));
+        }
         if (pad_zoom_) { zoom_active_ = false; pad_zoom_ = false; mod_dirty = true; }
         if (radial_pointer_ == kPadRadialPointer) {
             radial_mode_ = RadialMode::none;
@@ -4365,6 +4397,7 @@ private:
             recompute_modifiers_locked();
         }
         pad_combo_suppress_ = 0U;
+        pad_scene_suppress_ = suppress_held ? pad_bits(pads_[0]) : 0U;
         pad_prev_action_held_.fill(false);
         pad_prev_custom_held_.clear();
         pad_custom_latched_.clear();
@@ -4416,8 +4449,11 @@ private:
         std::vector<std::pair<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>& queued_msgs,
         std::string& out_ui_action) {
         using A = PadAction;
-        const std::uint16_t now_bits = pad_bits(cur);
+        const std::uint16_t raw_bits = pad_bits(cur);
         const std::uint16_t was_bits = pad_bits(prev);
+        // Suppress buttons that were still physically held across a scene change until released.
+        pad_scene_suppress_ = static_cast<std::uint16_t>(pad_scene_suppress_ & raw_bits);
+        const std::uint16_t now_bits = static_cast<std::uint16_t>(raw_bits & ~pad_scene_suppress_);
 
         if ((now_bits & pad_btn::kBack) != 0U && (was_bits & pad_btn::kBack) == 0U) {
             out_ui_action = "pause_drawer";
@@ -4521,7 +4557,10 @@ private:
                     active = pad_custom_latched_[i];
                 }
                 if (active) {
-                    want[cb.dik_code] = true;
+                    if (cb.dik_code == dik::kLCtrl) want_ctrl = true;
+                    else if (cb.dik_code == dik::kLShift) want_shift = true;
+                    else if (cb.dik_code == dik::kLAlt) want_alt = true;
+                    else want[cb.dik_code] = true;
                     if (cb.need_ctrl) want_ctrl = true;
                     if (cb.need_shift) want_shift = true;
                     if (cb.need_alt) want_alt = true;
@@ -4548,22 +4587,32 @@ private:
         pad_prev_action_held_ = now_action_held;
 
         for (std::size_t k = 1; k < want.size(); ++k) {
-            if (!is_pad_move_key(k)) set_pad_key_locked(static_cast<std::uint8_t>(k), want[k]);
+            if (!is_pad_move_key(k) && k != dik::kLCtrl && k != dik::kLShift && k != dik::kLAlt) {
+                set_pad_key_locked(static_cast<std::uint8_t>(k), want[k]);
+            }
         }
         if (want_lmb != pad_lmb_) {
             pad_lmb_ = want_lmb;
             set_mouse_button_locked(0, want_lmb);
             if (!battle) {
+                pad_lmb_wm_down_ = want_lmb;
                 queued_msgs.push_back({want_lmb ? 0x0201U : 0x0202U,
                                        {want_lmb ? 1U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            } else if (!want_lmb && pad_lmb_wm_down_) {
+                pad_lmb_wm_down_ = false;
+                queued_msgs.push_back({0x0202U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
             }
         }
         if (want_rmb != pad_rmb_) {
             pad_rmb_ = want_rmb;
             set_mouse_button_locked(1, pad_rmb_ || pad_rs_rmb_);
             if (!battle) {
+                pad_rmb_wm_down_ = want_rmb;
                 queued_msgs.push_back({want_rmb ? 0x0204U : 0x0205U,
                                        {want_rmb ? 2U : 0U, pack_lparam(cursor_x_, cursor_y_)}});
+            } else if (!want_rmb && pad_rmb_wm_down_) {
+                pad_rmb_wm_down_ = false;
+                queued_msgs.push_back({0x0205U, {0U, pack_lparam(cursor_x_, cursor_y_)}});
             }
         }
         const bool zoom_changed = (want_zoom != pad_zoom_);
@@ -4856,7 +4905,38 @@ private:
         }
     }
 
+    struct OutboundWindowMsg {
+        std::uint32_t msg = 0U;
+        std::uint64_t wp = 0U;
+        std::uint64_t lp = 0U;
+    };
+
+    void enqueue_window_msg_locked(std::uint32_t msg, std::uint64_t wp, std::uint64_t lp) {
+        if (!post_msg_) return;
+        outbound_msgs_.push_back(OutboundWindowMsg{msg, wp, lp});
+    }
+
+    void drain_window_msgs() {
+        const std::lock_guard<std::mutex> post_lock(post_msg_m_);
+        for (;;) {
+            PostWindowMsgFn sink;
+            std::vector<OutboundWindowMsg> batch;
+            {
+                const std::lock_guard<std::mutex> lock(m_);
+                if (outbound_msgs_.empty()) return;
+                sink = post_msg_;
+                batch.assign(outbound_msgs_.begin(), outbound_msgs_.end());
+                outbound_msgs_.clear();
+            }
+            if (!sink) return;
+            for (const auto& ev : batch) {
+                sink(ev.msg, ev.wp, ev.lp);
+            }
+        }
+    }
+
     mutable std::mutex m_;
+    mutable std::mutex post_msg_m_;
     std::chrono::steady_clock::time_point start_;
     TouchControlConfig cfg_{};
     wse::platform::SafeAreaInsets safe_area_{};
@@ -4879,6 +4959,7 @@ private:
     bool pad_rs_rmb_ = false;            // right button held by the right stick (map camera)
     PadBindings pad_bind_ = default_pad_bindings();
     std::uint16_t pad_combo_suppress_ = 0U;
+    std::uint16_t pad_scene_suppress_ = 0U;
     std::array<bool, kPadActionCount> pad_prev_action_held_{};
     std::vector<bool> pad_prev_custom_held_;
     std::vector<bool> pad_custom_latched_;
@@ -4886,6 +4967,8 @@ private:
     static constexpr int kPadRadialPointer = -2;  // radial_pointer_ while the controller holds the wheel
     bool pad_lmb_ = false;
     bool pad_rmb_ = false;
+    bool pad_lmb_wm_down_ = false;
+    bool pad_rmb_wm_down_ = false;
     bool pad_zoom_ = false;
     float pad_cursor_rem_x_ = 0.0F;
     float pad_cursor_rem_y_ = 0.0F;
@@ -4936,6 +5019,7 @@ private:
     float attack_slide_angle_ = 0.0F;
     bool zoom_active_ = false;
     bool map_look_mode_ = false;
+    bool map_look_rmb_ = false;
     bool map_pan_w_ = false;
     bool map_pan_s_ = false;
     bool map_pan_a_ = false;
@@ -5000,6 +5084,7 @@ private:
     int edit_drag_pointer_ = -1;
     std::size_t edit_selected_btn_ = static_cast<std::size_t>(-1);
 
+    std::deque<OutboundWindowMsg> outbound_msgs_;
     PostWindowMsgFn post_msg_;
     UiActionFn on_ui_action_;
     RumbleFn on_rumble_;

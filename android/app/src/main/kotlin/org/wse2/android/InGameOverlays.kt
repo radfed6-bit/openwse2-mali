@@ -82,6 +82,16 @@ internal class InGameStyle(private val ctx: Context) {
     fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
+    fun cutoutMargins(insets: WindowInsets?): Rect {
+        val cutout = insets?.displayCutout ?: return Rect()
+        return Rect(
+            cutout.safeInsetLeft,
+            cutout.safeInsetTop,
+            cutout.safeInsetRight,
+            cutout.safeInsetBottom
+        )
+    }
+
     fun rounded(fill: Int, radiusDp: Int, strokeColor: Int = 0, strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
             setColor(fill)
@@ -747,11 +757,11 @@ internal class QuickOptionsOverlay(
                 setPadding(0, s.dp(6), 0, s.dp(8))
             }
             val escBtn = s.pillButton(activity.getString(R.string.overlay_game_menu_esc), sp = 12f, padH = 8, padV = 10) {
-                dismiss(notifyDismissed = false)
+                dismiss()
                 callbacks.onSendEscape()
             }
             val f12Btn = s.pillButton(activity.getString(R.string.overlay_quick_save_f12), sp = 12f, padH = 8, padV = 10) {
-                dismiss(notifyDismissed = false)
+                dismiss()
                 callbacks.onSendQuickSave()
             }
             shortcutRow.addView(escBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -851,16 +861,25 @@ internal class QuickOptionsOverlay(
 
         selectTab(0)
 
-        scrim.addView(
-            card,
-            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END).apply {
-                setMargins(s.dp(12), s.dp(12), s.dp(12), s.dp(12))
-            }
-        )
+        val baseMargin = s.dp(12)
+        val cardLp = FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END).apply {
+            setMargins(baseMargin, baseMargin, baseMargin, baseMargin)
+        }
+        scrim.addView(card, cardLp)
+        scrim.setOnApplyWindowInsetsListener { _, insets ->
+            val cut = s.cutoutMargins(insets)
+            cardLp.topMargin = baseMargin + cut.top
+            cardLp.bottomMargin = baseMargin + cut.bottom
+            cardLp.marginEnd = baseMargin + cut.right
+            cardLp.marginStart = baseMargin + cut.left
+            card.layoutParams = cardLp
+            insets
+        }
         parent.addView(
             scrim,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
+        scrim.requestApplyInsets()
         rootView = scrim
         // Controller: a gold outline shows the selected row; start on the first one.
         val outline = GradientDrawable().apply {
@@ -893,7 +912,10 @@ internal class QuickOptionsOverlay(
         confirmExitPending = false
         val v = rootView ?: return
         rootView = null
-        focusListener?.let { v.viewTreeObserver.removeOnGlobalFocusChangeListener(it) }
+        focusListener?.let {
+            val vto = v.viewTreeObserver
+            if (vto.isAlive) vto.removeOnGlobalFocusChangeListener(it)
+        }
         focusListener = null
         v.findFocus()?.foreground = null
         parent.removeView(v)
@@ -1198,7 +1220,12 @@ internal class InGameKeyboardOverlay(
 
         addRailKey(activity.getString(R.string.kbd_paste)) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+            val primary = cm?.primaryClip
+            val clip = if (primary != null && primary.itemCount > 0) {
+                primary.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+            } else {
+                ""
+            }
             if (clip.isNotEmpty()) {
                 if (liveMode) {
                     onText(clip)
@@ -1354,6 +1381,9 @@ internal class InGameKeyboardOverlay(
                             resetLiveBuffer()
                             return
                         } else {
+                            stickyCtrl = false
+                            stickyAlt = false
+                            refreshToggles()
                             onText(added)
                         }
                     } else {
@@ -1421,15 +1451,25 @@ internal class InGameKeyboardOverlay(
         )
         overlay.addView(dock, dockLp)
 
-        // Track IME height cleanly so the bar hugs the top of the software keyboard.
+        // Track IME height and display cutout cleanly so the bar hugs the software keyboard without
+        // sitting under landscape camera cutouts.
+        val basePadH = s.dp(8)
+        val basePadV = s.dp(6)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             overlay.setOnApplyWindowInsetsListener { _, insets ->
                 val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                val cut = s.cutoutMargins(insets)
+                dock.setPadding(basePadH + cut.left, basePadV, basePadH + cut.right, basePadV)
                 dockLp.bottomMargin = imeBottom
                 dock.layoutParams = dockLp
                 insets
             }
         } else {
+            overlay.setOnApplyWindowInsetsListener { _, insets ->
+                val cut = s.cutoutMargins(insets)
+                dock.setPadding(basePadH + cut.left, basePadV, basePadH + cut.right, basePadV)
+                insets
+            }
             val rect = Rect()
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 parent.getWindowVisibleDisplayFrame(rect)
@@ -1447,6 +1487,7 @@ internal class InGameKeyboardOverlay(
             overlay,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
+        overlay.requestApplyInsets()
         rootView = overlay
 
         input.requestFocus()
@@ -1464,7 +1505,9 @@ internal class InGameKeyboardOverlay(
         onKeyPulse(dik, vk, c, a)
     }
 
-    private fun asciiToDik(ch: Char): Int = when (ch) {
+    internal fun asciiToDik(ch: Char): Int = when (ch) {
+        '1' -> 0x02; '2' -> 0x03; '3' -> 0x04; '4' -> 0x05; '5' -> 0x06
+        '6' -> 0x07; '7' -> 0x08; '8' -> 0x09; '9' -> 0x0A; '0' -> 0x0B
         'A' -> 0x1E; 'B' -> 0x30; 'C' -> 0x2E; 'D' -> 0x20; 'E' -> 0x12; 'F' -> 0x21
         'G' -> 0x22; 'H' -> 0x23; 'I' -> 0x17; 'J' -> 0x24; 'K' -> 0x25; 'L' -> 0x26
         'M' -> 0x32; 'N' -> 0x31; 'O' -> 0x18; 'P' -> 0x19; 'Q' -> 0x10; 'R' -> 0x13
@@ -1474,9 +1517,12 @@ internal class InGameKeyboardOverlay(
         else -> 0
     }
 
-    fun dismiss() {
+    fun dismiss(notifyDismissed: Boolean = true) {
         handler.removeCallbacksAndMessages(null)
-        globalLayoutListener?.let { parent.viewTreeObserver.removeOnGlobalLayoutListener(it) }
+        globalLayoutListener?.let {
+            val vto = parent.viewTreeObserver
+            if (vto.isAlive) vto.removeOnGlobalLayoutListener(it)
+        }
         globalLayoutListener = null
         editText?.let { et ->
             val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -1486,7 +1532,9 @@ internal class InGameKeyboardOverlay(
         val v = rootView ?: return
         rootView = null
         parent.removeView(v)
-        onDismissed()
+        if (notifyDismissed) {
+            onDismissed()
+        }
     }
 }
 
@@ -1528,14 +1576,17 @@ internal class RadialMenuWheelView(
     private var currentPage: Int = 0
     private var hoveredIndex: Int = -1  // >=0 wedge on current page, -2 center hub, -1 none
     private var lastTouchDownInCenter: Boolean = false
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var f1HoldActive: Boolean = false
     private var f1PendingIdx: Int = -1
-    private var f1LastRawX: Float = 0f
-    private var f1LastRawY: Float = 0f
+    private var f1LastX: Float = 0f
+    private var f1LastY: Float = 0f
     private val f1HoldRunnable = Runnable {
         val items = visiblePageItems()
         val item = items.getOrNull(f1PendingIdx)
-        if (item != null && item.dik == ScreenMenuOverlay.DIK_F1 && hoveredIndex == f1PendingIdx) {
+        if (item != null && item.dik == ScreenMenuOverlay.DIK_F1 &&
+            hoveredIndex == f1PendingIdx && activePointerId != MotionEvent.INVALID_POINTER_ID
+        ) {
             f1HoldActive = true
             onF1HoldStart()
         }
@@ -1544,6 +1595,7 @@ internal class RadialMenuWheelView(
     fun cancelF1Hold() {
         holdHandler.removeCallbacks(f1HoldRunnable)
         f1PendingIdx = -1
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         if (f1HoldActive) {
             f1HoldActive = false
             onF1HoldEnd()
@@ -1607,6 +1659,7 @@ internal class RadialMenuWheelView(
     private val pageSize = 8
 
     fun setItems(items: List<ScreenMenuEntry>) {
+        cancelF1Hold()
         val pageCount = ((items.size + pageSize - 1) / pageSize).coerceAtLeast(1)
         allItems = items
         if (currentPage >= pageCount) currentPage = 0
@@ -1720,29 +1773,63 @@ internal class RadialMenuWheelView(
         val cy = height * 0.5f
         val outerR = min(width, height) * 0.47f
         val innerR = outerR * 0.30f
-        val dx = event.x - cx
-        val dy = event.y - cy
-        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
 
-        fun resolveIndex(): Int {
+        fun resolveIndexAt(px: Float, py: Float): Int {
+            val dx = px - cx
+            val dy = py - cy
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
             if (dist <= innerR) return -2
             if (dist > outerR * 1.18f) return -1
             val count = items.size
             val sweep = 360f / count
             val start0 = startAngleForCount(count)
-            var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
             var rel = (deg - start0) % 360f
             if (rel < 0f) rel += 360f
             return (rel / sweep).toInt().coerceIn(0, count - 1)
         }
 
+        fun finishActivePointer() {
+            holdHandler.removeCallbacks(f1HoldRunnable)
+            f1PendingIdx = -1
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            if (f1HoldActive) {
+                f1HoldActive = false
+                hoveredIndex = -1
+                lastTouchDownInCenter = false
+                onHoverChanged(null)
+                invalidate()
+                onF1HoldEnd()
+                return
+            }
+            val idx = hoveredIndex
+            hoveredIndex = -1
+            onHoverChanged(null)
+            invalidate()
+            if (idx >= 0 && idx < items.size) {
+                onSelectItem(items[idx])
+            } else if (idx == -2 && lastTouchDownInCenter) {
+                if (pageCount() > 1) {
+                    currentPage = (currentPage + 1) % pageCount()
+                    invalidate()
+                } else {
+                    onCollapse()
+                }
+            }
+            lastTouchDownInCenter = false
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val px = event.getX(0)
+                val py = event.getY(0)
+                val dist = hypot((px - cx).toDouble(), (py - cy).toDouble()).toFloat()
                 if (dist > outerR * 1.06f) return false  // Let outside taps reach game camera
-                val idx = resolveIndex()
+                activePointerId = event.getPointerId(0)
+                val idx = resolveIndexAt(px, py)
                 lastTouchDownInCenter = (idx == -2)
-                f1LastRawX = event.rawX
-                f1LastRawY = event.rawY
+                f1LastX = px
+                f1LastY = py
                 holdHandler.removeCallbacks(f1HoldRunnable)
                 f1PendingIdx = -1
                 if (hoveredIndex != idx) {
@@ -1757,17 +1844,25 @@ internal class RadialMenuWheelView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val ptrIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    event.findPointerIndex(activePointerId)
+                } else {
+                    -1
+                }
+                if (ptrIdx < 0) return true
+                val px = event.getX(ptrIdx)
+                val py = event.getY(ptrIdx)
                 if (f1HoldActive) {
-                    val ddx = event.rawX - f1LastRawX
-                    val ddy = event.rawY - f1LastRawY
-                    f1LastRawX = event.rawX
-                    f1LastRawY = event.rawY
+                    val ddx = px - f1LastX
+                    val ddy = py - f1LastY
+                    f1LastX = px
+                    f1LastY = py
                     onF1DragLook(ddx, ddy)
                     return true
                 }
-                f1LastRawX = event.rawX
-                f1LastRawY = event.rawY
-                val idx = resolveIndex()
+                f1LastX = px
+                f1LastY = py
+                val idx = resolveIndexAt(px, py)
                 if (idx != f1PendingIdx) {
                     holdHandler.removeCallbacks(f1HoldRunnable)
                     f1PendingIdx = -1
@@ -1779,33 +1874,17 @@ internal class RadialMenuWheelView(
                 }
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (liftedId == activePointerId) {
+                    finishActivePointer()
+                }
+                return true
+            }
             MotionEvent.ACTION_UP -> {
-                holdHandler.removeCallbacks(f1HoldRunnable)
-                f1PendingIdx = -1
-                if (f1HoldActive) {
-                    f1HoldActive = false
-                    hoveredIndex = -1
-                    lastTouchDownInCenter = false
-                    onHoverChanged(null)
-                    invalidate()
-                    onF1HoldEnd()
-                    return true
+                if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    finishActivePointer()
                 }
-                val idx = hoveredIndex
-                hoveredIndex = -1
-                onHoverChanged(null)
-                invalidate()
-                if (idx >= 0 && idx < items.size) {
-                    onSelectItem(items[idx])
-                } else if (idx == -2 && lastTouchDownInCenter) {
-                    if (pageCount() > 1) {
-                        currentPage = (currentPage + 1) % pageCount()
-                        invalidate()
-                    } else {
-                        onCollapse()
-                    }
-                }
-                lastTouchDownInCenter = false
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -1851,6 +1930,9 @@ internal class ScreenMenuOverlay(
     private var suppressedByModal: Boolean = false
     private var userCollapsed: Boolean = false
     private var dockRight: Boolean = false
+    private var safeLeftPx: Int = 0
+    private var safeRightPx: Int = 0
+    private var safeTopPx: Int = 0
     private var lastExpandedReported: Boolean = false
     private var currentItems: List<ScreenMenuEntry> = emptyList()
     private var currentPreview: ScreenMenuPreviewState = ScreenMenuPreviewState()
@@ -1890,13 +1972,26 @@ internal class ScreenMenuOverlay(
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        host.setOnApplyWindowInsetsListener { _, insets ->
+            val cut = s.cutoutMargins(insets)
+            if (safeLeftPx != cut.left || safeRightPx != cut.right || safeTopPx != cut.top) {
+                safeLeftPx = cut.left
+                safeRightPx = cut.right
+                safeTopPx = cut.top
+                applyDockGravity()
+                applyRadialMargins()
+            }
+            insets
+        }
         buildViews()
+        host.requestApplyInsets()
         refreshVisibility()
     }
 
     fun setMode(newMode: Int) {
         val clamped = MenuSelectionMode.clamp(newMode)
         if (mode != clamped) {
+            cancelActiveF1Hold()
             mode = clamped
             userCollapsed = false
             rebuildActiveContent()
@@ -1939,7 +2034,7 @@ internal class ScreenMenuOverlay(
         refreshVisibility()
     }
 
-    private fun cancelActiveF1Hold() {
+    internal fun cancelActiveF1Hold() {
         activeF1HoldRunnable?.let { f1HoldHandler.removeCallbacks(it) }
         activeF1HoldRunnable = null
         radialWheel?.cancelF1Hold()
@@ -2217,30 +2312,41 @@ internal class ScreenMenuOverlay(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.END or Gravity.CENTER_VERTICAL
             ).apply {
-                marginEnd = s.dp(18)
+                marginEnd = s.dp(18) + safeRightPx
             }
         )
+    }
+
+    private fun applyRadialMargins() {
+        (radialBox?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.marginEnd = s.dp(18) + safeRightPx
+            radialBox?.layoutParams = lp
+        }
     }
 
     private fun applyDockGravity() {
         val g = Gravity.TOP or (if (dockRight) Gravity.END else Gravity.START)
         (panelCard?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.gravity = g
-            lp.topMargin = s.dp(52)
-            lp.marginStart = if (dockRight) 0 else s.dp(10)
-            lp.marginEnd = if (dockRight) s.dp(10) else 0
+            lp.topMargin = s.dp(52) + safeTopPx
+            lp.marginStart = if (dockRight) 0 else s.dp(10) + safeLeftPx
+            lp.marginEnd = if (dockRight) s.dp(10) + safeRightPx else 0
             panelCard?.layoutParams = lp
         }
         (collapsedChip?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.gravity = g
-            lp.topMargin = s.dp(52)
-            lp.marginStart = if (dockRight) 0 else s.dp(10)
-            lp.marginEnd = if (dockRight) s.dp(10) else 0
+            lp.topMargin = s.dp(52) + safeTopPx
+            lp.marginStart = if (dockRight) 0 else s.dp(10) + safeLeftPx
+            lp.marginEnd = if (dockRight) s.dp(10) + safeRightPx else 0
             collapsedChip?.layoutParams = lp
         }
     }
 
     private fun rebuildActiveContent() {
+        // Cancel any pending pre-hold F1 timer before detaching row views so it can never fire on a
+        // removed row and leave DIK_F1 / alpha=0f permanently stuck.
+        activeF1HoldRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+        activeF1HoldRunnable = null
         val items = currentItems
         val isOrders = items.any { it.isNativeOrder }
         panelTitleTv?.text = activity.getString(
@@ -2271,46 +2377,83 @@ internal class ScreenMenuOverlay(
                         // F1 supports both quick tap (open movement orders / hold here) and
                         // press-and-hold (>= 230 ms) to summon Warband's distant yellow flag
                         // and steer the camera smoothly by dragging before releasing.
-                        var downRawX = 0f
-                        var downRawY = 0f
-                        var lastRawX = 0f
-                        var lastRawY = 0f
+                        var activePointerId = MotionEvent.INVALID_POINTER_ID
+                        var downX = 0f
+                        var downY = 0f
+                        var lastX = 0f
+                        var lastY = 0f
                         var movedTooFar = false
                         var holdStarted = false
                         var holdRunnable: Runnable? = null
+                        fun finishGesture(v: View, triggerTapIfEligible: Boolean) {
+                            holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                            if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
+                            holdRunnable = null
+                            activePointerId = MotionEvent.INVALID_POINTER_ID
+                            v.background = idleBg
+                            if (holdStarted) {
+                                holdStarted = false
+                                endF1FlagHold()
+                            } else if (triggerTapIfEligible && !movedTooFar) {
+                                onTriggerKey(entry.dik)
+                            }
+                        }
                         setOnTouchListener { v, ev ->
                             when (ev.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     v.background = pressBg
-                                    downRawX = ev.rawX
-                                    downRawY = ev.rawY
-                                    lastRawX = ev.rawX
-                                    lastRawY = ev.rawY
+                                    activePointerId = ev.getPointerId(0)
+                                    val px = ev.getX(0)
+                                    val py = ev.getY(0)
+                                    downX = px
+                                    downY = py
+                                    lastX = px
+                                    lastY = py
                                     movedTooFar = false
                                     holdStarted = false
                                     holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
+                                    var created: Runnable? = null
                                     val r = Runnable {
-                                        if (!movedTooFar && !suppressedByModal) {
+                                        if (!movedTooFar && !suppressedByModal &&
+                                            v.parent != null && activeF1HoldRunnable === created
+                                        ) {
                                             holdStarted = true
                                             v.parent?.requestDisallowInterceptTouchEvent(true)
                                             beginF1FlagHold()
                                         }
                                     }
+                                    created = r
                                     holdRunnable = r
                                     activeF1HoldRunnable = r
                                     f1HoldHandler.postDelayed(r, F1_HOLD_DELAY_MS)
                                     true
                                 }
                                 MotionEvent.ACTION_MOVE -> {
+                                    val ptrIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                                        ev.findPointerIndex(activePointerId)
+                                    } else {
+                                        -1
+                                    }
+                                    if (ptrIdx < 0) return@setOnTouchListener true
+                                    val px = ev.getX(ptrIdx)
+                                    val py = ev.getY(ptrIdx)
                                     if (holdStarted) {
-                                        val ddx = ev.rawX - lastRawX
-                                        val ddy = ev.rawY - lastRawY
-                                        lastRawX = ev.rawX
-                                        lastRawY = ev.rawY
+                                        if (!f1HoldActive) {
+                                            // Canceled externally (e.g. modal or pause) while finger still down.
+                                            holdStarted = false
+                                            movedTooFar = true
+                                            activePointerId = MotionEvent.INVALID_POINTER_ID
+                                            v.background = idleBg
+                                            return@setOnTouchListener true
+                                        }
+                                        val ddx = px - lastX
+                                        val ddy = py - lastY
+                                        lastX = px
+                                        lastY = py
                                         onDragLook(ddx, ddy)
                                         true
                                     } else {
-                                        val dist = hypot((ev.rawX - downRawX).toDouble(), (ev.rawY - downRawY).toDouble()).toFloat()
+                                        val dist = hypot((px - downX).toDouble(), (py - downY).toDouble()).toFloat()
                                         if (!movedTooFar && dist > touchSlopPx) {
                                             movedTooFar = true
                                             holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
@@ -2322,26 +2465,20 @@ internal class ScreenMenuOverlay(
                                         }
                                     }
                                 }
+                                MotionEvent.ACTION_POINTER_UP -> {
+                                    if (ev.getPointerId(ev.actionIndex) == activePointerId) {
+                                        finishGesture(v, triggerTapIfEligible = true)
+                                    }
+                                    true
+                                }
                                 MotionEvent.ACTION_UP -> {
-                                    holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
-                                    if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
-                                    v.background = idleBg
-                                    if (holdStarted) {
-                                        holdStarted = false
-                                        endF1FlagHold()
-                                    } else if (!movedTooFar) {
-                                        onTriggerKey(entry.dik)
+                                    if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                                        finishGesture(v, triggerTapIfEligible = true)
                                     }
                                     true
                                 }
                                 MotionEvent.ACTION_CANCEL -> {
-                                    holdRunnable?.let { f1HoldHandler.removeCallbacks(it) }
-                                    if (activeF1HoldRunnable === holdRunnable) activeF1HoldRunnable = null
-                                    v.background = idleBg
-                                    if (holdStarted) {
-                                        holdStarted = false
-                                        endF1FlagHold()
-                                    }
+                                    finishGesture(v, triggerTapIfEligible = false)
                                     true
                                 }
                                 else -> false

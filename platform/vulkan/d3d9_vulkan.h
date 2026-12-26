@@ -265,11 +265,28 @@ public:
     [[nodiscard]] std::size_t cached_sampler_count() const noexcept;
     [[nodiscard]] std::size_t cached_descriptor_set_count() const noexcept;
     [[nodiscard]] const std::string& last_error() const noexcept;
+    // Thread-safe value snapshots for UI/telemetry callers reading concurrently with the game thread.
+    [[nodiscard]] wse::recomp::D3d9DriverReport report_snapshot() const;
+    [[nodiscard]] std::string last_error_copy() const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// Quantizes a sampler mipLodBias to 1/16 steps while strictly preserving `|bias| <= max_lod_bias`
+// (VUID-VkSamplerCreateInfo-mipLodBias-01069).
+[[nodiscard]] float quantize_vulkan_sampler_lod_bias(float lod_bias, float max_lod_bias) noexcept;
+
+// Computes clipped D3D9 Clear rectangles intersected against the target bounds, viewport, and
+// (when `scissor_enable` is true) the D3D9 scissor rect for `vkCmdClearAttachments`.
+void compute_d3d9_clear_rects(std::uint32_t target_w,
+                              std::uint32_t target_h,
+                              const wse::recomp::D3d9Viewport& viewport,
+                              bool scissor_enable,
+                              const wse::recomp::D3d9Rect& scissor,
+                              std::span<const wse::recomp::D3d9Rect> rects,
+                              std::vector<wse::recomp::D3d9Rect>& out_rects);
 
 // Validates a serialized VkPipelineCache binary header against the active physical device so
 // stale/mismatched cache files (e.g. after switching System Mali <-> PanVK or an OTA driver update)

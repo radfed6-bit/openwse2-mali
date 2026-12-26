@@ -282,4 +282,31 @@
     <string name="kbd_visual_native_note">Physische USB- und Bluetooth-Tastaturen funktionieren nativ wie am PC: volle Scancodes, Tastenwiederholung, Modifikatoren, internationale Layouts und 5-Tasten-Maus-Erfassung. Drücke Shift+Esc (oder F11) für das Menü dieser App; Spieltasten lassen sich jederzeit in Warband unter Optionen → Steuerung anpassen.</string>
     <string name="kbd_visual_section_bindings">Standard-PC-Tasten (%1$s)</string>
     <string name="kbd_visual_typing_auto_note">Eine angeschlossene physische Tastatur wird automatisch erkannt, sodass die Bildschirmtastatur nicht im Weg ist.</string>
+
+    <string name="controls_add_button">+ Taste hinzufügen</string>
+    <string name="controls_add_dialog_confirm">Hinzufügen</string>
+    <string name="controls_add_dialog_title">Eigene Taste hinzufügen</string>
+    <string name="controls_canvas_tip">Ziehen zum Verschieben · Tippen zum Bearbeiten</string>
+    <string name="controls_custom_buttons_count">Eigene Tasten: %1$d</string>
+    <string name="controls_custom_change_key">Taste ändern</string>
+    <string name="controls_custom_delete_button">Taste löschen</string>
+    <string name="controls_custom_icon_text">Text auf Taste</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_special">Navigation &amp; Sonst.</string>
+    <string name="controls_custom_key_label">PC-Taste</string>
+    <string name="controls_custom_key_summary">Belegte Taste: %1$s · %2$s</string>
+    <string name="controls_custom_mode_hold">Halten</string>
+    <string name="controls_custom_mode_toggle">Umschalten</string>
+    <string name="controls_custom_modifiers">Modifikatoren</string>
+    <string name="controls_custom_press_mode">Tastenverhalten</string>
+    <string name="controls_wheel_bayonet">BAJONETT</string>
+    <string name="controls_wheel_fire_will">FEUER FREI</string>
+    <string name="controls_wheel_hold_fire">NICHT FEU.</string>
+    <string name="controls_wheel_sheath">WEGST.</string>
+    <string name="controls_wheel_volley">SALVE</string>
+    <string name="icon_chat_all">Chat (T)</string>
+    <string name="icon_chat_local">Lokal (O)</string>
+    <string name="icon_chat_team">Team (Y)</string>
 </resources>

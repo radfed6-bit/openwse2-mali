@@ -166,4 +166,30 @@
     <string name="settings_metric_keys_in_file">ファイル内に %1$d 件</string>
     <string name="settings_metric_none_yet">まだありません</string>
     <string name="settings_reset_module_button">このモジュールの設定をリセット</string>
+
+    <string name="settings_menu_format_direct">直接タップ</string>
+    <string name="settings_menu_format_direct_desc">従来方式: ゲーム画面上の小さなメニュー行を直接タップ</string>
+    <string name="settings_menu_format_panel">パネル</string>
+    <string name="settings_menu_format_panel_desc">Bメニュー、投票、戦闘命令用の大きなスクロール式リスト</string>
+    <string name="settings_menu_format_preview">ホールドプレビュー</string>
+    <string name="settings_menu_format_preview_desc">メニュー付近をなぞって上部に大きくプレビュー表示（横スワイプでキャンセル）</string>
+    <string name="settings_menu_format_radial">ラジアルホイール</string>
+    <string name="settings_menu_format_radial_desc">現在のメニュー項目から生成する大型タッチホイール（タップまたはドラッグで選択）</string>
+    <string name="settings_menu_format_title">ゲーム内Bメニュー・命令の表示形式</string>
+    <string name="settings_mp_auto_client_port">クライアントUDPポートを自動選択</string>
+    <string name="settings_mp_auto_client_port_supporting">モバイル回線およびWi-Fi NAT環境で推奨</string>
+    <string name="settings_mp_cdkeys_hint">お持ちの製品版シリアルキーを入力してください（Warband / DLCマルチプレイ用にNTUSER.DATへローカル保存されます）。</string>
+    <string name="settings_mp_fastdl">FastDLマップダウンロード</string>
+    <string name="settings_mp_fastdl_supporting">サーバーからのHTTP/HTTPSカスタムマップ取得を許可</string>
+    <string name="settings_mp_key_nw">Napoleonic Wars DLC CDキー</string>
+    <string name="settings_mp_key_vc">Viking Conquest DLC CDキー</string>
+    <string name="settings_mp_key_warband">Mount &amp; Blade: Warband CDキー</string>
+    <string name="settings_mp_keys_saved">CDキーをレジストリに保存しました</string>
+    <string name="settings_mp_network_subtitle_default">HTTPSマスターサーバー、FastDL、製品版シリアルキー</string>
+    <string name="settings_mp_network_subtitle_keys">HTTPSマスターサーバー、FastDL、シリアルキー（%1$d件保存済み）</string>
+    <string name="settings_mp_network_title">ネットワークとCDキー</string>
+    <string name="settings_mp_save_keys_button">CDキーを保存</string>
+    <string name="settings_mp_secure_master">安全なマスターサーバー (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">TaleWorldsサーバー一覧の取得にHTTPSを使用</string>
+    <string name="settings_section_multiplayer">マルチプレイとネットワーク</string>
 </resources>

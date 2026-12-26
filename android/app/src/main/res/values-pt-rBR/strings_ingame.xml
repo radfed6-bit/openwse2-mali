@@ -68,4 +68,19 @@
     <string name="ingame_mod_keys_body">%1$s — ainda não vinculadas ao controle</string>
     <string name="ingame_mod_keys_setup">Configurar</string>
     <string name="ingame_mod_keys_dismiss">Dispensar</string>
+
+    <string name="ingame_loading_title">MOUNT &amp; BLADE: WARBAND</string>
+    <string name="kbd_hint_simple">Digite uma mensagem…</string>
+    <string name="kbd_pc_keys">PC</string>
+    <string name="kbd_send">↵</string>
+    <string name="screen_menu_chip_label">Menu · %1$d</string>
+    <string name="screen_menu_f1_flag_hint">Arraste para mirar a bandeira · Solte para posicionar</string>
+    <string name="screen_menu_f1_flag_title">Bandeira de posição (F1)</string>
+    <string name="screen_menu_generic_title">MENU · %1$d</string>
+    <string name="screen_menu_orders_title">ORDENS</string>
+    <string name="screen_menu_preview_canceled">Cancelado — solte o dedo</string>
+    <string name="screen_menu_preview_hint">Solte para escolher · Deslize para o lado para cancelar</string>
+    <string name="screen_menu_radial_chip_label">Roda · %1$d</string>
+    <string name="screen_menu_radial_hint">Toque ou arraste para um setor</string>
+    <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
 </resources>

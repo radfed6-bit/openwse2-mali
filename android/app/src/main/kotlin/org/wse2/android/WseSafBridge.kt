@@ -1,5 +1,6 @@
 package org.wse2.android
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -8,6 +9,85 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.util.Log
 import java.io.File
+
+/**
+ * Pure Kotlin SAF & direct-storage helpers kept outside [WseSafBridge]'s native-loading companion
+ * so JVM and Robolectric unit tests can exercise path confinement and write/truncation semantics.
+ */
+internal object WseSafHelpers {
+    const val PRIMARY = "primary:"
+
+    /**
+     * Resolves a `"primary:..."` [docId] relative to [storageRoot], strictly confined inside
+     * [allowedTreeRoot] via canonical path comparison (blocking `..`, `\`, sibling prefixes, and
+     * arbitrary out-of-tree paths).
+     */
+    fun resolveDirectFile(storageRoot: File, allowedTreeRoot: File, docId: String): File? {
+        if (!docId.startsWith(PRIMARY)) return null
+        val rel = docId.substring(PRIMARY.length)
+        if (rel.contains('\\') || rel.split('/').any { it == ".." }) return null
+        val candidate = if (rel.isEmpty()) storageRoot else File(storageRoot, rel)
+        val allowedCanon = try {
+            allowedTreeRoot.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        val candCanon = try {
+            candidate.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        val allowedPrefix = if (allowedCanon.endsWith(File.separator)) {
+            allowedCanon
+        } else {
+            allowedCanon + File.separator
+        }
+        if (candCanon != allowedCanon && !candCanon.startsWith(allowedPrefix)) return null
+        return candidate
+    }
+
+    /**
+     * Returns true when [target] is strictly inside [allowedTreeRoot] (never the tree root itself
+     * or [storageRoot]) and therefore safe for recursive deletion.
+     */
+    fun canDeleteDirectFile(storageRoot: File, allowedTreeRoot: File, target: File): Boolean {
+        val targetCanon = try { target.canonicalPath } catch (_: Exception) { return false }
+        val treeCanon = try { allowedTreeRoot.canonicalPath } catch (_: Exception) { return false }
+        val storageCanon = try { storageRoot.canonicalPath } catch (_: Exception) { return false }
+        if (targetCanon == treeCanon || targetCanon == storageCanon) return false
+        val treePrefix = if (treeCanon.endsWith(File.separator)) treeCanon else treeCanon + File.separator
+        return targetCanon.startsWith(treePrefix)
+    }
+
+    /**
+     * Opens [targetUri] for write with `"wt"` (catching provider exceptions on `"wt"`), falls back
+     * to `"w"` with explicit channel truncation so shorter overwrites never leave trailing garbage
+     * bytes, and writes [data]. Returns true on success.
+     */
+    fun writeAllBytesToSafUri(
+        resolver: ContentResolver,
+        targetUri: Uri,
+        data: ByteArray
+    ): Boolean {
+        var truncatedOnOpen = true
+        val pfd = try {
+            resolver.openFileDescriptor(targetUri, "wt")
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            truncatedOnOpen = false
+            resolver.openFileDescriptor(targetUri, "w")
+        } ?: return false
+        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { output ->
+            output.write(data)
+            if (!truncatedOnOpen) {
+                runCatching { output.channel.truncate(data.size.toLong()) }
+            }
+            output.flush()
+        }
+        return true
+    }
+}
 
 class WseSafBridge(
     private val context: Context,
@@ -19,14 +99,14 @@ class WseSafBridge(
     // and written as plain files: much faster than asking the storage provider for each file. The
     // document ids stay the provider's own ("primary:path/to/file"), so saved folder indexes, the
     // save mirror and every other user of the folder link work the same in both ways.
-    private val directRoot: File? = directRootFor(treeUri)
+    private val directRoots: Pair<File, File>? = directRootsFor(treeUri)
+    private val directRoot: File? = directRoots?.first
+    private val directTreeRoot: File? = directRoots?.second
 
     private fun fileOf(docId: String): File? {
         val root = directRoot ?: return null
-        if (!docId.startsWith(PRIMARY)) return null
-        val rel = docId.substring(PRIMARY.length)
-        if (rel.split('/').any { it == ".." }) return null
-        return if (rel.isEmpty()) root else File(root, rel)
+        val treeRoot = directTreeRoot ?: return null
+        return WseSafHelpers.resolveDirectFile(root, treeRoot, docId)
     }
 
     private fun childId(parentDocId: String, name: String): String =
@@ -107,6 +187,7 @@ class WseSafBridge(
     // each file several times and left the bytes for the garbage collector (2026-11-23).
     fun openDocumentFd(docId: String): Int {
         fileOf(docId)?.let { f ->
+            if (!f.isFile) return -1
             return try {
                 ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
             } catch (_: Exception) {
@@ -122,7 +203,7 @@ class WseSafBridge(
     }
 
     fun readDocument(docId: String): ByteArray? {
-        fileOf(docId)?.let { f -> return try { f.readBytes() } catch (_: Exception) { null } }
+        fileOf(docId)?.let { f -> return try { if (f.isFile) f.readBytes() else null } catch (_: Exception) { null } }
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         return try {
             val pfd = context.contentResolver.openFileDescriptor(docUri, "r") ?: return null
@@ -144,12 +225,14 @@ class WseSafBridge(
             val id = existingDocId.ifEmpty { childId(parentDocId, displayName) }
             val f = fileOf(id) ?: return null
             return try {
+                f.parentFile?.mkdirs()
                 f.writeBytes(data)
                 id
             } catch (_: Exception) {
                 null
             }
         }
+        var createdUri: Uri? = null
         return try {
             val targetUri: Uri
             val resultDocId: String
@@ -164,18 +247,18 @@ class WseSafBridge(
                     "application/octet-stream",
                     displayName
                 ) ?: return null
+                createdUri = created
                 targetUri = created
                 resultDocId = DocumentsContract.getDocumentId(created)
             }
 
-            val pfd = context.contentResolver.openFileDescriptor(targetUri, "wt")
-                ?: context.contentResolver.openFileDescriptor(targetUri, "w")
-                ?: return null
-            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { output ->
-                output.write(data)
+            if (!WseSafHelpers.writeAllBytesToSafUri(context.contentResolver, targetUri, data)) {
+                createdUri?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+                return null
             }
             resultDocId
         } catch (_: Exception) {
+            createdUri?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
             null
         }
     }
@@ -201,7 +284,12 @@ class WseSafBridge(
     }
 
     fun deleteDocument(docId: String): Boolean {
-        fileOf(docId)?.let { f -> return f.exists() && f.deleteRecursively() }
+        fileOf(docId)?.let { f ->
+            val root = directRoot ?: return false
+            val treeRoot = directTreeRoot ?: return false
+            if (!WseSafHelpers.canDeleteDirectFile(root, treeRoot, f)) return false
+            return f.exists() && f.deleteRecursively()
+        }
         return try {
             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             DocumentsContract.deleteDocument(context.contentResolver, docUri)
@@ -287,8 +375,9 @@ class WseSafBridge(
         fun hasAllFilesAccess(): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
 
-        // The phone's own storage, for a folder link on it while all-files access is granted.
-        private fun directRootFor(treeUri: Uri): File? {
+        // The phone's own storage and picked folder root, for a folder link on primary storage
+        // while all-files access is granted.
+        private fun directRootsFor(treeUri: Uri): Pair<File, File>? {
             if (!hasAllFilesAccess() || treeUri.authority != "com.android.externalstorage.documents") return null
             val treeId = try {
                 DocumentsContract.getTreeDocumentId(treeUri)
@@ -296,8 +385,12 @@ class WseSafBridge(
                 return null
             }
             if (!treeId.startsWith(PRIMARY)) return null
+            val rel = treeId.substring(PRIMARY.length)
+            if (rel.contains('\\') || rel.split('/').any { it == ".." }) return null
             val root = Environment.getExternalStorageDirectory()
-            return if (root.canRead()) root else null
+            if (!root.canRead()) return null
+            val treeDir = if (rel.isEmpty()) root else File(root, rel)
+            return root to treeDir
         }
 
         // `<configRoot>/config/performance.json` is the one saved copy of the performance and

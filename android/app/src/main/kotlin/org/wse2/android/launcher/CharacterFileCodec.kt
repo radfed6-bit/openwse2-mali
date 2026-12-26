@@ -132,8 +132,9 @@ object CharacterFileCodec {
     }
 
     fun parse(rawText: String): CharacterDocument {
-        val lineEnding = if (rawText.contains("\r\n")) "\r\n" else "\n"
-        val normalized = rawText.replace("\r\n", "\n").replace("\r", "\n")
+        val body = rawText.removePrefix("\uFEFF")
+        val lineEnding = if (body.contains("\r\n")) "\r\n" else "\n"
+        val normalized = body.replace("\r\n", "\n").replace("\r", "\n")
         val trailingNewline = normalized.endsWith("\n")
         val splitLines = if (normalized.isEmpty()) {
             emptyList()
@@ -182,6 +183,7 @@ object CharacterFileCodec {
         for (field in doc.fields) {
             val rawNew = updatedValuesByLine[field.lineIndex] ?: continue
             val sanitized = rawNew.replace("\r", "").replace("\n", "")
+            if (field.isNumeric && sanitized.toLongOrNull() == null) continue
             if (sanitized == field.value) continue
             val originalLine = outLines[field.lineIndex]
             val m = KEY_VALUE_RE.matchEntire(originalLine) ?: continue

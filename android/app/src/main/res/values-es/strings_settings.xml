@@ -166,4 +166,30 @@
     <string name="settings_metric_keys_in_file">%1$d en el archivo</string>
     <string name="settings_metric_none_yet">Aún ninguno</string>
     <string name="settings_reset_module_button">Restablecer ajustes de este módulo</string>
+
+    <string name="settings_menu_format_direct">Toque directo</string>
+    <string name="settings_menu_format_direct_desc">Sistema original: toca directamente las filas pequeñas del menú en pantalla</string>
+    <string name="settings_menu_format_panel">Panel</string>
+    <string name="settings_menu_format_panel_desc">Lista móvil grande con desplazamiento para menús B, votaciones y órdenes de batalla</string>
+    <string name="settings_menu_format_preview">Vista previa</string>
+    <string name="settings_menu_format_preview_desc">Toca y desliza junto al menú con un banner grande arriba; desliza a un lado para cancelar</string>
+    <string name="settings_menu_format_radial">Rueda radial</string>
+    <string name="settings_menu_format_radial_desc">Gran rueda táctil radial con los elementos del menú actual (toca o arrastra)</string>
+    <string name="settings_menu_format_title">Formato de menús B y órdenes</string>
+    <string name="settings_mp_auto_client_port">Elegir puerto UDP del cliente automáticamente</string>
+    <string name="settings_mp_auto_client_port_supporting">Recomendado en datos móviles y NAT Wi-Fi</string>
+    <string name="settings_mp_cdkeys_hint">Introduce tus propias claves originales (guardadas localmente en NTUSER.DAT para servidores multijugador de Warband y DLC).</string>
+    <string name="settings_mp_fastdl">Descargas de mapas FastDL</string>
+    <string name="settings_mp_fastdl_supporting">Permitir que los servidores descarguen mapas personalizados por HTTP/HTTPS</string>
+    <string name="settings_mp_key_nw">Clave CD de DLC Napoleonic Wars</string>
+    <string name="settings_mp_key_vc">Clave CD de DLC Viking Conquest</string>
+    <string name="settings_mp_key_warband">Clave CD de Mount &amp; Blade: Warband</string>
+    <string name="settings_mp_keys_saved">Claves CD guardadas en el registro</string>
+    <string name="settings_mp_network_subtitle_default">Servidor maestro HTTPS, FastDL y claves originales</string>
+    <string name="settings_mp_network_subtitle_keys">Servidor maestro HTTPS, FastDL y claves (%1$d guardadas)</string>
+    <string name="settings_mp_network_title">Red y claves CD</string>
+    <string name="settings_mp_save_keys_button">Guardar claves CD</string>
+    <string name="settings_mp_secure_master">Servidor maestro seguro (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">Usar HTTPS al consultar la lista de servidores de TaleWorlds</string>
+    <string name="settings_section_multiplayer">Multijugador y red</string>
 </resources>

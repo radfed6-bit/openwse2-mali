@@ -31,7 +31,12 @@ class R4ForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = progressNotification(this, AppLanguage.getString(this, R.string.r4_getting_ready))
+        val isStopAction = intent?.action == ACTION_STOP
+        val initialStatus = AppLanguage.getString(
+            this,
+            if (isStopAction) R.string.r4_stopped else R.string.r4_getting_ready
+        )
+        val notification = progressNotification(this, initialStatus)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(PROGRESS_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -40,15 +45,24 @@ class R4ForegroundService : Service() {
             }
         } catch (_: Exception) {
             // Android 12+ may refuse a sticky restart from the background; the next app start resumes.
+            if (isStopAction) {
+                R4StartupRunner.get(application).stop()
+            }
             stopSelf()
             return START_NOT_STICKY
         }
         val runner = R4StartupRunner.get(application)
-        if (intent?.action == ACTION_STOP) runner.stop()
+        if (isStopAction) {
+            runner.stop()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // A sticky restart after Android killed this process mid-run: start the run again.
         if (intent == null) runner.resumeIfInterrupted()
         // Stopped, or the run ended before the service started (a setup error, a stale Stop).
         if (!runner.isRunning()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -75,7 +89,7 @@ class R4ForegroundService : Service() {
         private const val CHANNEL_RESULT = "r4_result"
         private const val PROGRESS_ID = 4001
         private const val RESULT_ID = 4002
-        private const val ACTION_STOP = "org.wse2.android.action.R4_STOP"
+        internal const val ACTION_STOP = "org.wse2.android.action.R4_STOP"
         // A run translates for minutes and then runs 1,000 frames; never hold the CPU past this.
         private const val WAKE_LOCK_LIMIT_MS = 3L * 60 * 60 * 1000
 
@@ -109,7 +123,7 @@ class R4ForegroundService : Service() {
 
         private fun progressNotification(context: Context, status: String): Notification {
             ensureChannels(context)
-            val stop = PendingIntent.getService(
+            val stop = PendingIntent.getForegroundService(
                 context,
                 1,
                 Intent(context, R4ForegroundService::class.java).setAction(ACTION_STOP),

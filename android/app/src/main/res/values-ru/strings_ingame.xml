@@ -82,4 +82,6 @@
     <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
     <string name="screen_menu_f1_flag_title">Флаг позиции (F1)</string>
     <string name="screen_menu_f1_flag_hint">Ведите палец для наведения · Отпустите для приказа</string>
+
+    <string name="ingame_loading_title">MOUNT &amp; BLADE: WARBAND</string>
 </resources>

@@ -753,6 +753,7 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
             line_x1 = rx;
             line_x0 = rx - use_w;
         }
+        if (line_x1 <= 0.0F || line_x0 >= 1.0F) continue;
 
         // First check inline multi-choice line ("Poll...: 1 = Accept, 2 = Decline", "[1] Yes [2] No").
         const auto inline_choices = screen_menu_detail::parse_inline_hotkeys(line_trimmed);
@@ -762,9 +763,9 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
                 const float f0 = static_cast<float>(ch.start_char) / static_cast<float>(char_count);
                 const float f1 = static_cast<float>(std::max(ch.end_char, ch.start_char + 2U)) /
                                  static_cast<float>(char_count);
-                const float cx0 = std::clamp(line_x0 + span_w * f0 - 0.008F, 0.005F, 0.990F);
+                const float cx0 = std::clamp(line_x0 + span_w * f0 - 0.008F, 0.005F, 0.995F - 0.045F);
                 const float cx1 = std::clamp(line_x0 + span_w * std::min(1.0F, f1) + 0.012F, cx0 + 0.045F, 0.995F);
-                const float ny0 = std::clamp(ny0_raw - 0.005F, 0.005F, 0.990F);
+                const float ny0 = std::clamp(ny0_raw - 0.005F, 0.005F, 0.995F - 0.036F);
                 const float ny1 = std::clamp(ny1_raw + 0.005F, ny0 + 0.036F, 0.995F);
                 ScreenMenuItem item{};
                 item.nx0 = cx0;
@@ -793,7 +794,7 @@ inline void extract_menu_hotkeys_from_widget(std::string_view text,
         }
         if (!matched) continue;
 
-        const float nx0 = std::clamp(line_x0 - 0.008F, 0.005F, 0.990F);
+        const float nx0 = std::clamp(line_x0 - 0.008F, 0.005F, 0.995F - 0.06F);
         const float nx1 = std::clamp(line_x1 + 0.014F, nx0 + 0.06F, 0.995F);
         float ny0 = std::clamp(ny0_raw - 0.003F, 0.005F, 0.990F);
         float ny1 = std::clamp(ny1_raw + 0.003F, 0.010F, 0.995F);

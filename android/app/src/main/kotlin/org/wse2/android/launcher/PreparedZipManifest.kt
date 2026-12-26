@@ -147,7 +147,7 @@ object PreparedZipVerifier {
                         staged.outputStream().use { out ->
                             while (true) {
                                 val r = zip.read(buf)
-                                if (r <= 0) break
+                                if (r < 0) break
                                 md.update(buf, 0, r)
                                 out.write(buf, 0, r)
                             }
@@ -192,18 +192,36 @@ object PreparedZipVerifier {
                     )
                 }
             }
+            for (part in stagedParts.keys) {
+                if (!stagedKeys.containsKey(part)) {
+                    return PreparedZipImportResult(
+                        ok = false,
+                        error = "Refused PC zip: '$part.so' is missing its matching '$part.key' file."
+                    )
+                }
+            }
+            for (part in stagedKeys.keys) {
+                if (!stagedParts.containsKey(part)) {
+                    return PreparedZipImportResult(
+                        ok = false,
+                        error = "Refused PC zip: '$part.key' is missing its matching '$part.so' file."
+                    )
+                }
+            }
 
             var partsCommitted = 0
             var texturesCommitted = 0
             for ((part, stagedSo) in stagedParts) {
-                val keyBytes = stagedKeys[part] ?: continue
+                val keyBytes = stagedKeys.getValue(part)
                 val destKey = File(soDir, "$part.key")
                 val destSo = File(soDir, "$part.so")
+                val stagedSoHash = extractedHashes["$part.so"]
                 // Kept only when the code itself is the zip's: the key alone also matches a damaged
                 // file (a zero-filled .so, from a PC switched off while it was written).
                 if (destSo.isFile && destKey.isFile && destKey.readBytes().contentEquals(keyBytes) &&
                     destSo.length() == stagedSo.length() &&
-                    sha256Hex(destSo.readBytes()).equals(sha256Hex(stagedSo.readBytes()), ignoreCase = true)
+                    stagedSoHash != null &&
+                    sha256FileHex(destSo)?.equals(stagedSoHash, ignoreCase = true) == true
                 ) {
                     continue
                 }
@@ -211,11 +229,27 @@ object PreparedZipVerifier {
                 destSo.delete()
                 val keyTmp = File(soDir, "$part.key.import")
                 keyTmp.writeBytes(keyBytes)
-                val movedSo = stagedSo.renameTo(destSo) || run { stagedSo.copyTo(destSo, overwrite = true); true }
-                val movedKey = keyTmp.renameTo(destKey)
+                val movedSo = stagedSo.renameTo(destSo) || run {
+                    try {
+                        stagedSo.copyTo(destSo, overwrite = true)
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                val movedKey = keyTmp.renameTo(destKey) || run {
+                    try {
+                        keyTmp.copyTo(destKey, overwrite = true)
+                        keyTmp.delete()
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
                 if (!movedSo || !movedKey) {
                     keyTmp.delete()
                     destSo.delete()
+                    destKey.delete()
                     return PreparedZipImportResult(ok = false, error = "Could not install verified part $part.")
                 }
                 ++partsCommitted
@@ -223,7 +257,13 @@ object PreparedZipVerifier {
             }
             for ((texName, stagedTex) in stagedTextures) {
                 val destTex = File(texDir, texName)
-                if (!destTex.isFile) {
+                val stagedHash = extractedHashes[texName]
+                val alreadyMatches = destTex.isFile &&
+                    destTex.length() > 0L &&
+                    destTex.length() == stagedTex.length() &&
+                    stagedHash != null &&
+                    sha256FileHex(destTex)?.equals(stagedHash, ignoreCase = true) == true
+                if (!alreadyMatches) {
                     if (stagedTex.renameTo(destTex) || run { stagedTex.copyTo(destTex, overwrite = true); true }) {
                         ++texturesCommitted
                     }
@@ -261,6 +301,21 @@ object PreparedZipVerifier {
         } finally {
             stagingDir.deleteRecursively()
         }
+    }
+
+    private fun sha256FileHex(file: File): String? = try {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(1 shl 16)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        digestHex(md.digest())
+    } catch (_: Throwable) {
+        null
     }
 
     private fun digestHex(digest: ByteArray): String {

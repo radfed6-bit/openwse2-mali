@@ -469,4 +469,39 @@ class RglConfigTest {
         assertFalse(raw.contains(" serial_key_vc\n"))
         dir.deleteRecursively()
     }
+
+    @Test
+    fun qualityPresetFollowedByExplicitOverrideKeepsExplicitValue() {
+        val base = RglConfigCodec.parse(wse2Ini)
+        val overridden = base.withQualityPreset("high").copy(shadows = false, particles = false)
+        val out = RglIni.parse(RglConfigCodec.serialize(overridden))
+        assertEquals("3", out.get("Graphics", "iPreset"))
+        assertEquals("false", out.get("ShadowMap", "bShadowMap"))
+        assertEquals("false", out.get("ParticleSystems", "bParticleSystems"))
+        // Non-overridden preset fields still apply.
+        assertEquals("true", out.get("FakeCharacterShadows", "bFakeCharacterShadows"))
+    }
+
+    @Test
+    fun resetForModuleDoesNotDeleteAnotherModulesActiveConfig() {
+        val dir = tempFilesDir()
+        try {
+            assertTrue(RglConfigStore.saveForModule(dir, "Native", RglConfigState(maxFramerate = 90)))
+            assertTrue(RglConfigStore.saveForModule(dir, "Perisno", RglConfigState(maxFramerate = 45)))
+            assertTrue(RglConfigStore.activateModuleConfig(dir, "Native"))
+
+            // Resetting Perisno while Native is active must leave Native's active rgl_config.ini intact.
+            assertTrue(RglConfigStore.resetForModule(dir, "Perisno"))
+            assertEquals(RglConfigSource.MISSING, RglConfigStore.loadForModule(dir, "Perisno").second)
+            assertTrue(RglConfigStore.configFile(dir).isFile)
+            assertEquals(90, RglConfigStore.load(dir).first.maxFramerate)
+
+            // Resetting Native (the active owner) deletes the active rgl_config.ini cleanly.
+            assertTrue(RglConfigStore.resetForModule(dir, "Native"))
+            assertFalse(RglConfigStore.configFile(dir).exists())
+            assertEquals(RglConfigSource.MISSING, RglConfigStore.loadForModule(dir, "Native").second)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

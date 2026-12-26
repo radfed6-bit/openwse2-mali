@@ -375,7 +375,7 @@ public:
                 o->recursion = 0;
                 o->abandoned = true;
                 record_signal_locked(*o, nullptr, t.tid);
-                o->cv.notify_all();
+                wake_locked(*o, true);
             }
         }
         record_signal_locked(t, nullptr, t.tid);
@@ -566,7 +566,7 @@ public:
             Registered(Kernel& kk, Object* oo) : k(kk), o(oo) {
                 if (o != nullptr) k.object_waits_.push_back(o);
             }
-            ~Registered() {
+            void remove() noexcept {
                 if (o == nullptr) return;
                 auto& v = k.object_waits_;
                 for (std::size_t i = 0; i < v.size(); ++i) {
@@ -576,7 +576,9 @@ public:
                         break;
                     }
                 }
+                o = nullptr;
             }
+            ~Registered() { remove(); }
         } registered(*this, own && ms != 0 ? o.get() : nullptr);
         while (true) {
             if (stop != nullptr && (*stop)()) {
@@ -587,6 +589,7 @@ public:
                 return WaitEnd::done;
             }
             if (me != nullptr && me->terminate_requested) {
+                registered.remove();
                 lock.unlock();
                 teb::begin_thread_exit(s, me->exit_code);
                 return WaitEnd::exiting;

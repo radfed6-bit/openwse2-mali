@@ -68,4 +68,19 @@
     <string name="ingame_mod_keys_body">%1$s — noch nicht auf deinem Controller belegt</string>
     <string name="ingame_mod_keys_setup">Einrichten</string>
     <string name="ingame_mod_keys_dismiss">Schließen</string>
+
+    <string name="ingame_loading_title">MOUNT &amp; BLADE: WARBAND</string>
+    <string name="kbd_hint_simple">Nachricht eingeben…</string>
+    <string name="kbd_pc_keys">PC</string>
+    <string name="kbd_send">↵</string>
+    <string name="screen_menu_chip_label">Menü · %1$d</string>
+    <string name="screen_menu_f1_flag_hint">Ziehen zum Zielen · Loslassen zum Platzieren</string>
+    <string name="screen_menu_f1_flag_title">Position halten (F1)</string>
+    <string name="screen_menu_generic_title">MENÜ · %1$d</string>
+    <string name="screen_menu_orders_title">BEFEHLE</string>
+    <string name="screen_menu_preview_canceled">Abgebrochen — Finger loslassen</string>
+    <string name="screen_menu_preview_hint">Zum Auswählen loslassen · Zur Seite wischen zum Abbrechen</string>
+    <string name="screen_menu_radial_chip_label">Rad · %1$d</string>
+    <string name="screen_menu_radial_hint">Sektor antippen oder dorthin ziehen</string>
+    <string name="screen_menu_radial_page">%1$d/%2$d ▸</string>
 </resources>

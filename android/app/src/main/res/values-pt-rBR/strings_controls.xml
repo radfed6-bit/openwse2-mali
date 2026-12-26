@@ -282,4 +282,31 @@
     <string name="kbd_visual_native_note">Teclados físicos USB e Bluetooth funcionam nativamente como no PC: códigos completos, repetição, modificadores, layouts internacionais e captura de mouse de 5 botões. Pressione Shift+Esc (ou F11) para o menu deste app; personalize as teclas do jogo a qualquer momento em Warband: Opções → Controles.</string>
     <string name="kbd_visual_section_bindings">Teclas padrão de PC (%1$s)</string>
     <string name="kbd_visual_typing_auto_note">Um teclado físico conectado é detectado automaticamente para que o teclado na tela não atrapalhe.</string>
+
+    <string name="controls_add_button">+ Adicionar botão</string>
+    <string name="controls_add_dialog_confirm">Adicionar</string>
+    <string name="controls_add_dialog_title">Adicionar botão personalizado</string>
+    <string name="controls_canvas_tip">Arraste para mover · Toque em um botão para editar</string>
+    <string name="controls_custom_buttons_count">Botões personalizados: %1$d</string>
+    <string name="controls_custom_change_key">Alterar tecla</string>
+    <string name="controls_custom_delete_button">Excluir botão</string>
+    <string name="controls_custom_icon_text">Texto no botão</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_special">Nav. e outros</string>
+    <string name="controls_custom_key_label">Tecla de PC</string>
+    <string name="controls_custom_key_summary">Tecla vinculada: %1$s · %2$s</string>
+    <string name="controls_custom_mode_hold">Segurar</string>
+    <string name="controls_custom_mode_toggle">Alternar</string>
+    <string name="controls_custom_modifiers">Modificadores</string>
+    <string name="controls_custom_press_mode">Modo de toque</string>
+    <string name="controls_wheel_bayonet">BAIONETA</string>
+    <string name="controls_wheel_fire_will">FOGO LIV.</string>
+    <string name="controls_wheel_hold_fire">CESSAR F.</string>
+    <string name="controls_wheel_sheath">GUARDAR</string>
+    <string name="controls_wheel_volley">SALVA</string>
+    <string name="icon_chat_all">Chat (T)</string>
+    <string name="icon_chat_local">Local (O)</string>
+    <string name="icon_chat_team">Equipe (Y)</string>
 </resources>

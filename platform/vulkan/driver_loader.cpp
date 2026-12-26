@@ -4286,10 +4286,17 @@ private:
             destroy_render_targets();
             return false;
         }
+        const VkImageAspectFlags depth_aspect =
+            VK_IMAGE_ASPECT_DEPTH_BIT |
+            ((depth_format == VK_FORMAT_D24_UNORM_S8_UINT ||
+              depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+              depth_format == VK_FORMAT_D16_UNORM_S8_UINT)
+                 ? VK_IMAGE_ASPECT_STENCIL_BIT
+                 : 0U);
         if (!create_raw_image(width, height, depth_format, 0U,
                               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_img, depth_mem,
                               error_out) ||
-            !create_image_view(depth_img, depth_format, VK_IMAGE_ASPECT_DEPTH_BIT, depth_view,
+            !create_image_view(depth_img, depth_format, depth_aspect, depth_view,
                                error_out)) {
             destroy_render_targets();
             return false;

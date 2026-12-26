@@ -266,6 +266,8 @@ object R4Native {
      *
      * Returns `[4-byte little-endian HTTP status][response body bytes]`, or `null` on transport error.
      */
+    private const val MAX_HTTP_RESPONSE_BYTES = 64 * 1024 * 1024
+
     @JvmStatic
     fun httpRequest(
         method: String,
@@ -276,67 +278,98 @@ object R4Native {
         readTimeoutMs: Int
     ): ByteArray? {
         return try {
+            val initialUrl = java.net.URL(url)
             var currentUrl = url
             var currentMethod = method.ifBlank { "GET" }.uppercase(java.util.Locale.US)
             var currentBody = body
+            var crossedOrigin = false
             var hops = 0
             while (hops < 6) {
-                val conn = (java.net.URL(currentUrl).openConnection() as? java.net.HttpURLConnection)
+                val parsedUrl = java.net.URL(currentUrl)
+                val conn = (parsedUrl.openConnection() as? java.net.HttpURLConnection)
                     ?: return null
-                conn.instanceFollowRedirects = false
-                conn.requestMethod = currentMethod
-                conn.connectTimeout = if (connectTimeoutMs > 0) connectTimeoutMs else 15_000
-                conn.readTimeout = if (readTimeoutMs > 0) readTimeoutMs else 20_000
-                conn.setRequestProperty("Accept-Encoding", "identity")
-                if (extraHeaders.isNotBlank()) {
-                    for (line in extraHeaders.split("\r\n", "\n")) {
-                        val colon = line.indexOf(':')
-                        if (colon > 0) {
-                            val k = line.substring(0, colon).trim()
-                            val v = line.substring(colon + 1).trim()
-                            if (k.isNotEmpty() && !k.equals("Host", ignoreCase = true) &&
-                                !k.equals("Content-Length", ignoreCase = true)
-                            ) {
-                                conn.setRequestProperty(k, v)
+                try {
+                    conn.instanceFollowRedirects = false
+                    conn.requestMethod = currentMethod
+                    conn.connectTimeout = if (connectTimeoutMs > 0) connectTimeoutMs else 15_000
+                    conn.readTimeout = if (readTimeoutMs > 0) readTimeoutMs else 20_000
+                    conn.setRequestProperty("Accept-Encoding", "identity")
+                    if (extraHeaders.isNotBlank()) {
+                        for (line in extraHeaders.split("\r\n", "\n")) {
+                            val colon = line.indexOf(':')
+                            if (colon > 0) {
+                                val k = line.substring(0, colon).trim()
+                                val v = line.substring(colon + 1).trim()
+                                if (k.isNotEmpty() &&
+                                    !k.equals("Host", ignoreCase = true) &&
+                                    !k.equals("Content-Length", ignoreCase = true) &&
+                                    (!crossedOrigin || (
+                                        !k.equals("Authorization", ignoreCase = true) &&
+                                            !k.equals("Cookie", ignoreCase = true) &&
+                                            !k.equals("Proxy-Authorization", ignoreCase = true)
+                                        ))
+                                ) {
+                                    conn.setRequestProperty(k, v)
+                                }
                             }
                         }
                     }
-                }
-                if (currentBody != null && currentBody.isNotEmpty()) {
-                    conn.doOutput = true
-                    conn.setFixedLengthStreamingMode(currentBody.size)
-                    conn.outputStream.use { it.write(currentBody) }
-                } else if (currentMethod == "POST" || currentMethod == "PUT") {
-                    conn.doOutput = true
-                    conn.setFixedLengthStreamingMode(0)
-                    conn.outputStream.use { }
-                }
-                val status = conn.responseCode
-                if (status in listOf(301, 302, 303, 307, 308)) {
-                    val loc = conn.getHeaderField("Location")?.trim()
-                    conn.disconnect()
-                    if (!loc.isNullOrEmpty()) {
-                        currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
-                        if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
-                            currentMethod = "GET"
-                            currentBody = null
-                        }
-                        hops += 1
-                        continue
+                    if (currentBody != null && currentBody.isNotEmpty()) {
+                        conn.doOutput = true
+                        conn.setFixedLengthStreamingMode(currentBody.size)
+                        conn.outputStream.use { it.write(currentBody) }
+                    } else if (currentMethod == "POST" || currentMethod == "PUT") {
+                        conn.doOutput = true
+                        conn.setFixedLengthStreamingMode(0)
+                        conn.outputStream.use { }
                     }
+                    val status = conn.responseCode
+                    if (status in listOf(301, 302, 303, 307, 308)) {
+                        val loc = conn.getHeaderField("Location")?.trim()
+                        if (!loc.isNullOrEmpty()) {
+                            val nextUrl = java.net.URL(parsedUrl, loc)
+                            if (!nextUrl.protocol.equals(initialUrl.protocol, ignoreCase = true) ||
+                                !nextUrl.host.equals(initialUrl.host, ignoreCase = true) ||
+                                (if (nextUrl.port != -1) nextUrl.port else nextUrl.defaultPort) !=
+                                (if (initialUrl.port != -1) initialUrl.port else initialUrl.defaultPort)
+                            ) {
+                                crossedOrigin = true
+                            }
+                            currentUrl = nextUrl.toString()
+                            if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
+                                currentMethod = "GET"
+                                currentBody = null
+                            }
+                            hops += 1
+                            continue
+                        }
+                    }
+                    val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+                    val out = java.io.ByteArrayOutputStream()
+                    out.write(status and 0xFF)
+                    out.write((status ushr 8) and 0xFF)
+                    out.write((status ushr 16) and 0xFF)
+                    out.write((status ushr 24) and 0xFF)
+                    if (stream != null) {
+                        stream.use { input ->
+                            val buf = ByteArray(1 shl 14)
+                            var total = 0
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > MAX_HTTP_RESPONSE_BYTES) {
+                                    android.util.Log.w("WSE2-Net", "httpRequest($method, $url): response exceeded $MAX_HTTP_RESPONSE_BYTES bytes")
+                                    return null
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    return out.toByteArray()
+                } finally {
+                    conn.disconnect()
                 }
-                val stream = if (status in 200..399) conn.inputStream else conn.errorStream
-                val data = stream?.use { it.readBytes() } ?: ByteArray(0)
-                conn.disconnect()
-                val out = ByteArray(4 + data.size)
-                out[0] = (status and 0xFF).toByte()
-                out[1] = ((status ushr 8) and 0xFF).toByte()
-                out[2] = ((status ushr 16) and 0xFF).toByte()
-                out[3] = ((status ushr 24) and 0xFF).toByte()
-                if (data.isNotEmpty()) {
-                    System.arraycopy(data, 0, out, 4, data.size)
-                }
-                return out
             }
             android.util.Log.w("WSE2-Net", "httpRequest($method, $url): too many redirects")
             null

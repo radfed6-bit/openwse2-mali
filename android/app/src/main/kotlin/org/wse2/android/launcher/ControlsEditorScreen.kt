@@ -685,11 +685,11 @@ fun ControlsEditorScreen(
     val isNwModule = remember(moduleName, detectedModCatalog) {
         ControlsEditorCodec.isNapoleonicModule(moduleName, detectedModCatalog)
     }
-    val initialLayoutJson = remember(moduleName) {
-        ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName)
+    var existingLayoutJson by remember(moduleName) {
+        mutableStateOf(ModuleProfileStore.loadTouchLayoutJson(filesDir, moduleName))
     }
-    val initialParsed = remember(moduleName, initialLayoutJson, detectedModCatalog) {
-        ControlsEditorCodec.parseLayout(initialLayoutJson, moduleName, detectedModCatalog)
+    val initialParsed = remember(moduleName, detectedModCatalog) {
+        ControlsEditorCodec.parseLayout(existingLayoutJson, moduleName, detectedModCatalog)
     }
     var buttons by remember(moduleName) { mutableStateOf(initialParsed.first) }
     var theme by remember(moduleName) { mutableStateOf(initialParsed.second) }
@@ -701,6 +701,7 @@ fun ControlsEditorScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showAddButtonDialog by remember { mutableStateOf(false) }
     var customIconBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var pendingIconDeletes by remember(moduleName) { mutableStateOf<Set<String>>(emptySet()) }
 
     // Reload custom button PNG bitmaps off the UI thread whenever user picks a new external image.
     LaunchedEffect(moduleName, iconRefreshVersion) {
@@ -718,24 +719,32 @@ fun ControlsEditorScreen(
             }
             map
         }
-        customIconBitmaps = loaded
         // Mark any button whose external PNG now exists as customIcon = true if it was just picked.
-        if (iconRefreshVersion > 0 && selectedButtonId != null) {
-            val sid = selectedButtonId!!
-            if (loaded.containsKey(sid)) {
-                buttons = buttons.map { if (it.id == sid) it.copy(customIcon = true) else it }
-            }
+        val pickedKey = if (iconRefreshVersion > 0 && selectedButtonId != null) {
+            ModuleProfileStore.sanitizedButtonIconKey(selectedButtonId!!)
+        } else {
+            null
         }
+        if (pickedKey != null && loaded.containsKey(pickedKey)) {
+            val sid = selectedButtonId!!
+            pendingIconDeletes = pendingIconDeletes - sid
+            buttons = buttons.map { if (it.id == sid) it.copy(customIcon = true) else it }
+        }
+        val suppressedKeys = pendingIconDeletes.mapTo(HashSet()) { ModuleProfileStore.sanitizedButtonIconKey(it) }
+        customIconBitmaps = if (suppressedKeys.isEmpty()) loaded else loaded.filterKeys { it !in suppressedKeys }
     }
 
     fun persistAll() {
+        for (delId in pendingIconDeletes) {
+            ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, delId)
+        }
+        pendingIconDeletes = emptySet()
         ModuleProfileStore.saveControlsPrefs(filesDir, moduleName, prefs)
         GamepadBindings.save(filesDir, moduleName, gamepadBindings)
-        ModuleProfileStore.saveTouchLayoutJson(
-            filesDir,
-            moduleName,
-            ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = initialLayoutJson)
-        )
+        val serialized = ControlsEditorCodec.serializeLayout(buttons, theme, existingJson = existingLayoutJson)
+        if (ModuleProfileStore.saveTouchLayoutJson(filesDir, moduleName, serialized)) {
+            existingLayoutJson = serialized
+        }
     }
 
     BackHandler {
@@ -934,18 +943,19 @@ fun ControlsEditorScreen(
 
                     // Progressive disclosure: Per-button inspector appears when any button on the canvas is tapped!
                     if (selectedButton != null) {
+                        val selectedIconKey = ModuleProfileStore.sanitizedButtonIconKey(selectedButton.id)
                         ButtonInspectorCard(
                             button = selectedButton,
                             defaultSizeForButton = ControlsEditorCodec.defaultButtons(moduleName, detectedModCatalog)
                                 .firstOrNull { it.id == selectedButton.id }?.sizeShort ?: 0.095f,
-                            hasExternalImage = customIconBitmaps.containsKey(selectedButton.id),
+                            hasExternalImage = customIconBitmaps.containsKey(selectedIconKey),
                             onUpdate = { updated ->
                                 buttons = buttons.map { if (it.id == updated.id) updated else it }
                             },
                             onPickExternalImage = { onRequestPickExternalIcon(selectedButton.id) },
                             onClearExternalImage = {
-                                ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, selectedButton.id)
-                                customIconBitmaps = customIconBitmaps - selectedButton.id
+                                pendingIconDeletes = pendingIconDeletes + selectedButton.id
+                                customIconBitmaps = customIconBitmaps - selectedIconKey
                                 buttons = buttons.map {
                                     if (it.id == selectedButton.id) it.copy(customIcon = false) else it
                                 }
@@ -953,8 +963,8 @@ fun ControlsEditorScreen(
                             onDeleteCustom = if (selectedButton.isUserCustom) {
                                 {
                                     val delId = selectedButton.id
-                                    ModuleProfileStore.deleteButtonIcon(filesDir, moduleName, delId)
-                                    customIconBitmaps = customIconBitmaps - delId
+                                    pendingIconDeletes = pendingIconDeletes + delId
+                                    customIconBitmaps = customIconBitmaps - selectedIconKey
                                     buttons = buttons.filterNot { it.id == delId }
                                     selectedButtonId = null
                                 }
@@ -1247,6 +1257,8 @@ fun ControlsEditorScreen(
             text = stringResource(R.string.controls_reset_dialog_text, moduleName),
             confirm = WseDialogAction(stringResource(R.string.common_reset)) {
                 showResetDialog = false
+                existingLayoutJson = null
+                pendingIconDeletes = emptySet()
                 buttons = ControlsEditorCodec.defaultButtons(moduleName, detectedModCatalog)
                 theme = TouchThemeSpec()
                 prefs = ModuleControlsPrefs()
@@ -1539,7 +1551,7 @@ private fun ControlsPreviewCanvas(
                     drawCircle(fillCol.copy(alpha = 0.92f), rIn, Offset(wx, wy))
                     drawCircle(activeRimCol, rIn, Offset(wx, wy), style = Stroke(2f))
                     drawTouchIcon(
-                        iconName = "weapon",
+                        iconName = if (wheelPreviewMode == WheelPreviewMode.ORDERS) "orders" else "weapon",
                         cx = wx,
                         cy = wy,
                         radius = rIn * 0.48f,
@@ -1564,7 +1576,7 @@ private fun ControlsPreviewCanvas(
             val bRim = btn.customRimHex?.let { ControlsEditorCodec.parseHexColor(it) } ?: if (isSelected) activeRimCol else rimCol
             val bIconTint = if (isSelected) activeIconCol else iconCol
             val alpha = if (!btn.visible) 0.25f else (if (isSelected) 0.95f else prefs.touchOpacity.coerceIn(0.35f, 1f))
-            val extBmp = if (btn.customIcon) customIcons[btn.id] else null
+            val extBmp = if (btn.customIcon) customIcons[ModuleProfileStore.sanitizedButtonIconKey(btn.id)] else null
 
             Box(
                 modifier = Modifier

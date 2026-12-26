@@ -472,6 +472,9 @@ private:
         }
         const unsigned __int128 n = (static_cast<unsigned __int128>(s->gpr[2]) << 64) | s->gpr[0];
         if (is_signed != 0) {
+            if (s->gpr[2] == 0x8000000000000000ULL && s->gpr[0] == 0ULL && divisor == ~std::uint64_t{0}) {
+                return 0;
+            }
             const auto sn = static_cast<__int128>(n);
             const auto sd = static_cast<__int128>(static_cast<std::int64_t>(divisor));
             const __int128 q = sn / sd;

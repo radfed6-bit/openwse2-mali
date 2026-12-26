@@ -67,6 +67,9 @@ inline void* host_reserve(std::size_t n) noexcept {
     // Windows' allocation granularity is 64 KiB and mmap's is the page: reserve one granule more,
     // then unmap the head and tail around a 64 KiB-aligned block (`n` is a multiple of 64 KiB).
     constexpr std::size_t kGranule = 65536;
+    if (n == 0 || n > ~std::size_t{0} - kGranule) {
+        return nullptr;
+    }
     void* p = mmap(nullptr, n + kGranule, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) {
         return nullptr;
@@ -218,6 +221,9 @@ public:
     // table and reserve `oob_tail_guard_` (default 16) trailing slack bytes so small game buffer
     // overruns cannot corrupt the next Scudo chunk header; `HEAP_ZERO_MEMORY` uses `calloc`.
     std::uint64_t alloc(std::uint64_t heap, std::uint64_t size, bool zero) {
+        if (size > ~std::uint64_t{0} - kHeader) {
+            return 0;
+        }
         if (oob_headers_ && size >= kSideThreshold && size <= ~std::uint64_t{0} - oob_tail_guard_) {
             const std::size_t req = static_cast<std::size_t>(size + oob_tail_guard_);
             void* raw = zero ? std::calloc(1U, req) : std::malloc(req);
@@ -575,6 +581,11 @@ private:
             win64_return(s, start);
             return;
         }
+        if (size > ~std::uint64_t{0} - 2 * kVirtualGranularity) {
+            teb::set_error(s, kErrorNotEnoughMemory);
+            win64_return(s, 0);
+            return;
+        }
         const std::size_t n = static_cast<std::size_t>((size + kVirtualGranularity - 1) & ~(kVirtualGranularity - 1));
         void* p = mem_detail::host_reserve(n);
         if (p == nullptr) {
@@ -679,6 +690,11 @@ private:
         std::lock_guard<std::mutex> lock(m_);
         const std::uint64_t eff = size == 0 ? 1 : size;
         const std::uint64_t start = va & ~std::uint64_t{0xFFF};
+        if (eff > ~std::uint64_t{0} - va || va + eff > ~std::uint64_t{0} - 0xFFFULL) {
+            teb::set_error(s, kErrorInvalidAddress);
+            win64_return(s, 0);
+            return;
+        }
         const std::uint64_t end = (va + eff + 0xFFFULL) & ~std::uint64_t{0xFFF};
         const auto r = region_of(start, end - start);
         std::uint32_t before = 0x04;

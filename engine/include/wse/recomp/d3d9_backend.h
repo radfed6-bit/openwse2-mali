@@ -586,13 +586,17 @@ inline void pack_ctab_entry(const d3d9sh::CtabEntry& e,
                 out4[0] = out4[1] = out4[2] = out4[3] = 0.0F;
                 if (col_major) {
                     // Column `v` of row-major stored value V[r][v].
-                    for (std::uint32_t r = 0; r < rows; ++r) {
-                        out4[r] = word_to_float(read_word(base_w + static_cast<std::size_t>(r) * cols + v), val_ty);
+                    if (v < cols) {
+                        for (std::uint32_t r = 0; r < rows; ++r) {
+                            out4[r] = word_to_float(read_word(base_w + static_cast<std::size_t>(r) * cols + v), val_ty);
+                        }
                     }
                 } else {
                     // Row `v` of row-major stored value V[v][c].
-                    for (std::uint32_t c = 0; c < cols; ++c) {
-                        out4[c] = word_to_float(read_word(base_w + static_cast<std::size_t>(v) * cols + c), val_ty);
+                    if (v < rows) {
+                        for (std::uint32_t c = 0; c < cols; ++c) {
+                            out4[c] = word_to_float(read_word(base_w + static_cast<std::size_t>(v) * cols + c), val_ty);
+                        }
                     }
                 }
             }
@@ -1179,9 +1183,10 @@ public:
                     const auto h = std::max<std::uint32_t>(1U, static_cast<std::uint32_t>(c.args[2]));
                     const auto lv = std::max<std::uint32_t>(1U, static_cast<std::uint32_t>(c.args[3]));
                     const auto usg = static_cast<std::uint32_t>(c.args[4]);
-                    const auto fmt = static_cast<std::uint32_t>(c.args[5]);
-                    tex_meta_[id] = {w, h, lv, fmt};
-                    backend_.create_texture(id, 0, w, h, 1, lv, fmt == 0 || fmt == 0xFFFFFFFFU ? 21U : fmt, usg);
+                    const auto fmt_raw = static_cast<std::uint32_t>(c.args[5]);
+                    const auto fmt = (fmt_raw == 0U || fmt_raw == 0xFFFFFFFFU) ? 21U : fmt_raw;
+                    tex_meta_[id] = {w, h, lv, fmt, usg};
+                    backend_.create_texture(id, 0, w, h, 1, lv, fmt, usg);
                 }
                 return true;
             }
@@ -1368,6 +1373,23 @@ public:
             return true;
         }
 
+        if ((c.iface == "IDirect3DTexture9" && m == "GetSurfaceLevel") ||
+            (c.iface == "IDirect3DCubeTexture9" && m == "GetCubeMapSurface")) {
+            // A texture level (or cube face) as a surface the game may draw into.
+            const bool cube = m == "GetCubeMapSurface";
+            const std::uint64_t id = u64_out(cube ? 2 : 1);
+            const auto tm = tex_meta_.find(c.self);
+            if (id != 0 && tm != tex_meta_.end()) {
+                const auto face = cube ? static_cast<std::uint32_t>(c.args[0]) : 0U;
+                const auto level = static_cast<std::uint32_t>(c.args[cube ? 1 : 0]);
+                const std::uint32_t w = std::max<std::uint32_t>(1U, tm->second.width >> level);
+                const std::uint32_t hh = std::max<std::uint32_t>(1U, tm->second.height >> level);
+                surface_size_[id] = {w, hh};
+                backend_.create_surface(id, w, hh, tm->second.format, tm->second.usage, c.self, face, level);
+            }
+            return true;
+        }
+
         // IDirect3DDevice9 calls
         if (c.iface == "IDirect3DDevice9") {
             if (m == "CreateVertexBuffer" || m == "CreateIndexBuffer") {
@@ -1409,19 +1431,6 @@ public:
                                             static_cast<std::uint32_t>(c.args[1]),
                                             static_cast<std::uint32_t>(c.args[2]),
                                             m == "CreateRenderTarget" ? 1U : 2U, 0, 0, 0, ms > 1U ? ms : 1U);
-                }
-            } else if (m == "GetSurfaceLevel" || m == "GetCubeMapSurface") {
-                // A texture level (or cube face) as a surface the game may draw into.
-                const bool cube = m == "GetCubeMapSurface";
-                const std::uint64_t id = u64_out(cube ? 2 : 1);
-                const auto tm = tex_meta_.find(c.self);
-                if (id != 0 && tm != tex_meta_.end()) {
-                    const auto face = cube ? static_cast<std::uint32_t>(c.args[0]) : 0U;
-                    const auto level = static_cast<std::uint32_t>(c.args[cube ? 1 : 0]);
-                    const std::uint32_t w = std::max<std::uint32_t>(1U, tm->second.width >> level);
-                    const std::uint32_t hh = std::max<std::uint32_t>(1U, tm->second.height >> level);
-                    surface_size_[id] = {w, hh};
-                    backend_.create_surface(id, w, hh, tm->second.format, tm->second.usage, c.self, face, level);
                 }
             } else if (m == "CreateVertexDeclaration") {
                 const std::uint64_t id = u64_out(1);

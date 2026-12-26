@@ -394,6 +394,7 @@ class R4StartupRunner private constructor(private val app: Application) {
     // False when a run or another launch is already being prepared (`onReady` is then not called).
     fun prepareForLiveVulkan(
         treeUri: Uri,
+        moduleName: String? = null,
         onReady: (copyDir: String, workDir: String, jobs: Int) -> Unit
     ): Boolean {
         if (state.running || r5Preparing) return false
@@ -421,11 +422,7 @@ class R4StartupRunner private constructor(private val app: Application) {
             (memory.availMem / BYTES_PER_THREAD).toInt().coerceIn(1, cores)
         }
         val resolvedJobs = if (lowRamDevice) fit else prefs.getInt(PREF_JOBS, fit).coerceIn(1, fit)
-        val resolvedCopy = if (state.useCopy && File(copyDir, "mb_warband_wse2_x64.exe").isFile) {
-            copyDir.absolutePath
-        } else {
-            ""
-        }
+        val resolvedCopy = resolveCopyDirForModule(state.useCopy, copyDir, moduleName)
         main.post {
             r5Preparing = false
             onReady(resolvedCopy, workDir.absolutePath, resolvedJobs)
@@ -1009,6 +1006,22 @@ class R4StartupRunner private constructor(private val app: Application) {
 
         @Volatile
         private var instance: R4StartupRunner? = null
+
+        internal fun resolveCopyDirForModule(
+            useCopy: Boolean,
+            copyDir: File,
+            moduleName: String?
+        ): String {
+            if (!useCopy || !File(copyDir, "mb_warband_wse2_x64.exe").isFile) return ""
+            val requested = moduleName?.trim().orEmpty()
+            if (requested.isNotEmpty()) {
+                val modulesDir = File(copyDir, "Modules")
+                val hasModule = modulesDir.isDirectory &&
+                    (modulesDir.listFiles()?.any { it.isDirectory && it.name.equals(requested, ignoreCase = true) } == true)
+                if (!hasModule) return ""
+            }
+            return copyDir.absolutePath
+        }
 
         fun get(app: Application): R4StartupRunner =
             instance ?: synchronized(this) { instance ?: R4StartupRunner(app).also { instance = it } }

@@ -632,6 +632,7 @@ private:
             teb::set_error(s, kErrorInsufficientBuffer);
             return win64_return(s, size);
         }
+        teb::set_error(s, 0);
         win64_return(s, len);
     }
     void find_resource(CpuState& s, std::uint64_t h, const PeResourceKey& type, const PeResourceKey& name, int lang) {

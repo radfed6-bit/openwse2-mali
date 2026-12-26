@@ -86,7 +86,7 @@ internal class CapturedPointerTracker {
             }
             MotionEvent.ACTION_CANCEL -> {
                 syntheticButtonsMask = 0
-                buttonState and MotionEvent.BUTTON_PRIMARY.inv()
+                0
             }
             else -> buttonState or syntheticButtonsMask
         }

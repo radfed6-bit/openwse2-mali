@@ -108,8 +108,13 @@ fun CharacterEditorDialog(
         inScope && inSection &&
             (q.isEmpty() || f.label.lowercase().contains(q) || f.key.lowercase().contains(q))
     }
+    val validEdits = document.fields.associate { f ->
+        val raw = (edits[f.lineIndex] ?: f.value).replace("\r", "").replace("\n", "")
+        val resolved = if (f.isNumeric && raw.toLongOrNull() == null) f.value else raw
+        f.lineIndex to resolved
+    }
     val changedCount = document.fields.count {
-        (edits[it.lineIndex] ?: it.value).replace("\r", "").replace("\n", "") != it.value
+        validEdits[it.lineIndex] != it.value
     }
 
     WseContentDialog(
@@ -124,7 +129,7 @@ fun CharacterEditorDialog(
                 if (changedCount == 0) {
                     onDismiss()
                 } else {
-                    onSave(edits.toMap())
+                    onSave(validEdits)
                 }
             }
         ),

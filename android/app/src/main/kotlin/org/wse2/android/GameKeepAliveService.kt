@@ -3,6 +3,7 @@ package org.wse2.android
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -31,10 +32,18 @@ class GameKeepAliveService : Service() {
                 NotificationManager.IMPORTANCE_LOW
             )
         )
+        val openGame = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, RecompGameActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(AppLanguage.getString(this, R.string.game_running_title))
             .setContentText(AppLanguage.getString(this, R.string.game_running_text))
+            .setContentIntent(openGame)
             .setOngoing(true)
             .build()
         try {

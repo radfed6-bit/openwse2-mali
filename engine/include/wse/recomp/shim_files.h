@@ -525,7 +525,7 @@ private:
         return true;
     }
     bool sharing_conflict(const std::string& guest_upper, bool want_r, bool want_w, bool want_d,
-                          std::uint32_t want_share) {
+                          std::uint32_t want_share, std::vector<std::shared_ptr<OpenFile>>& pinned) {
         std::lock_guard<std::mutex> lock(opened_m_);
         bool conflict = false;
         auto it = opened_.begin();
@@ -545,11 +545,12 @@ private:
                     conflict = true;
                 }
             }
+            pinned.push_back(std::move(e));
             ++it;
         }
         return conflict;
     }
-    bool delete_sharing_conflict(const std::string& guest_upper) {
+    bool delete_sharing_conflict(const std::string& guest_upper, std::vector<std::shared_ptr<OpenFile>>& pinned) {
         std::lock_guard<std::mutex> lock(opened_m_);
         bool conflict = false;
         auto it = opened_.begin();
@@ -562,6 +563,7 @@ private:
             if (!e->console && e->guest_upper == guest_upper && (e->share_mode & kFileShareDelete) == 0) {
                 conflict = true;
             }
+            pinned.push_back(std::move(e));
             ++it;
         }
         return conflict;
@@ -852,6 +854,7 @@ private:
         }
         Location l;
         std::uint32_t error = 0;
+        std::vector<std::shared_ptr<OpenFile>> pinned;
         std::unique_lock<std::mutex> lock(m_);
         if (!locate(path, l, error)) {
             lock.unlock();
@@ -870,7 +873,7 @@ private:
         const bool write = (access & (kGenericWrite | 0x2U /* FILE_WRITE_DATA */ | 0x10000000U /* GENERIC_ALL */)) != 0;
         const bool del = (access & 0x10000U /* DELETE */) != 0;
         const std::string guest_upper = files_detail::upper_utf8(l.guest);
-        if (sharing_conflict(guest_upper, read, write, del, share)) {
+        if (sharing_conflict(guest_upper, read, write, del, share, pinned)) {
             lock.unlock();
             return fail_handle(s, kErrorSharingViolation);
         }
@@ -1247,10 +1250,11 @@ private:
         if (has_trailing_sep(path)) return fail_bool(s, kErrorInvalidName);
         Location l;
         std::uint32_t error = 0;
+        std::vector<std::shared_ptr<OpenFile>> pinned;
         std::lock_guard<std::mutex> lock(m_);
         if (!locate(path, l, error)) return fail_bool(s, error);
         if (!is_file(l)) return fail_bool(s, is_dir(l) ? kErrorAccessDenied : (parent_is_dir(l) ? kErrorFileNotFound : kErrorPathNotFound));
-        if (delete_sharing_conflict(files_detail::upper_utf8(l.guest))) return fail_bool(s, kErrorSharingViolation);
+        if (delete_sharing_conflict(files_detail::upper_utf8(l.guest), pinned)) return fail_bool(s, kErrorSharingViolation);
         if (!remove(l)) return fail_bool(s, kErrorAccessDenied);
         win64_return(s, 1);
     }
@@ -1277,11 +1281,18 @@ private:
         Location a;
         Location b;
         std::uint32_t error = 0;
+        std::vector<std::shared_ptr<OpenFile>> pinned;
         std::lock_guard<std::mutex> lock(m_);
         if (!locate(from, a, error) || !locate(to, b, error)) return fail_bool(s, error);
         std::vector<std::uint8_t> bytes;
         if (!is_file(a) || !read_whole(a, bytes)) return fail_bool(s, kErrorFileNotFound);
-        if (delete_sharing_conflict(files_detail::upper_utf8(a.guest))) return fail_bool(s, kErrorSharingViolation);
+        const std::string a_upper = files_detail::upper_utf8(a.guest);
+        const std::string b_upper = files_detail::upper_utf8(b.guest);
+        if (delete_sharing_conflict(a_upper, pinned)) return fail_bool(s, kErrorSharingViolation);
+        if (a_upper == b_upper) {
+            win64_return(s, 1);
+            return;
+        }
         if (is_file(b) && (flags & 1) == 0) return fail_bool(s, kErrorAlreadyExistsFiles);
         if (b.virtual_dir || is_dir(b)) return fail_bool(s, kErrorAccessDenied);
         if (!parent_is_dir(b)) return fail_bool(s, kErrorPathNotFound);

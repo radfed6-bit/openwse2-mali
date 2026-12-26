@@ -97,24 +97,43 @@ inline bool image_byte(const Image& img, std::uint64_t va, std::uint8_t& out) no
 // returns true when `pc` is inside one.
 inline bool unwind_epilog(const Image& img, std::uint64_t pc, const PeFunctionRange& fn, std::uint8_t frame_reg,
                           CpuState& ctx) {
-    std::uint8_t b[16] = {};
-    for (std::uint64_t i = 0; i < 16; ++i) {
-        if (!image_byte(img, pc + i, b[i])) {
-            b[i] = 0;
+    constexpr std::size_t kBufSize = 32;
+    std::uint8_t b[kBufSize] = {};
+    std::size_t avail = 0;
+    for (; avail < kBufSize; ++avail) {
+        if (!image_byte(img, pc + avail, b[avail])) {
+            break;
         }
+    }
+    if (avail == 0) {
+        return false;
     }
     std::uint64_t rsp = ctx.gpr[4];
     std::size_t p = 0;
-    // add rsp, imm8 / imm32
-    if (b[0] == 0x48 && b[1] == 0x83 && b[2] == 0xC4) {
+    // add rsp, imm8 / imm32, mov rsp, frame_reg, or lea rsp, [frame_reg + disp8/32]
+    if (avail >= 4 && b[0] == 0x48 && b[1] == 0x83 && b[2] == 0xC4) {
         rsp += static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int8_t>(b[3])));
         p = 4;
-    } else if (b[0] == 0x48 && b[1] == 0x81 && b[2] == 0xC4) {
+    } else if (avail >= 7 && b[0] == 0x48 && b[1] == 0x81 && b[2] == 0xC4) {
         std::int32_t imm = 0;
         std::memcpy(&imm, b + 3, 4);
         rsp += static_cast<std::uint64_t>(static_cast<std::int64_t>(imm));
         p = 7;
-    } else if ((b[0] & 0xFE) == 0x48 && b[1] == 0x8D && frame_reg != 0) {
+    } else if (avail >= 3 && (b[0] & 0xFE) == 0x48 && b[1] == 0x8B && (b[2] & 0xF8) == 0xE0 && frame_reg != 0) {
+        const int reg = ((b[0] & 1) << 3) | (b[2] & 7);
+        if (reg != frame_reg) {
+            return false;
+        }
+        rsp = ctx.gpr[reg];
+        p = 3;
+    } else if (avail >= 3 && (b[0] & 0xFB) == 0x48 && b[1] == 0x89 && (b[2] & 0xC7) == 0xC4 && frame_reg != 0) {
+        const int reg = ((b[0] & 4) << 1) | ((b[2] >> 3) & 7);
+        if (reg != frame_reg) {
+            return false;
+        }
+        rsp = ctx.gpr[reg];
+        p = 3;
+    } else if (avail >= 4 && (b[0] & 0xFE) == 0x48 && b[1] == 0x8D && frame_reg != 0) {
         // lea rsp, [frame_reg + disp8/32] (REX.B selects r8..r15)
         const std::uint8_t modrm = b[2];
         const int reg = ((b[0] & 1) << 3) | (modrm & 7);
@@ -124,7 +143,7 @@ inline bool unwind_epilog(const Image& img, std::uint64_t pc, const PeFunctionRa
         if ((modrm >> 6) == 1) {
             rsp = ctx.gpr[reg] + static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int8_t>(b[3])));
             p = 4;
-        } else if ((modrm >> 6) == 2) {
+        } else if ((modrm >> 6) == 2 && avail >= 7) {
             std::int32_t d = 0;
             std::memcpy(&d, b + 3, 4);
             rsp = ctx.gpr[reg] + static_cast<std::uint64_t>(static_cast<std::int64_t>(d));
@@ -137,12 +156,12 @@ inline bool unwind_epilog(const Image& img, std::uint64_t pc, const PeFunctionRa
     std::uint64_t regs[16];
     std::memcpy(regs, ctx.gpr, sizeof(regs));
     std::uint64_t sp = rsp;
-    for (int guard = 0; guard < 16 && p < 15; ++guard) {
+    for (int guard = 0; guard < 16 && p < avail; ++guard) {
         if (b[p] >= 0x58 && b[p] <= 0x5F) {
             regs[b[p] - 0x58] = rd64(sp);
             sp += 8;
             p += 1;
-        } else if (b[p] == 0x41 && b[p + 1] >= 0x58 && b[p + 1] <= 0x5F) {
+        } else if (p + 1 < avail && b[p] == 0x41 && b[p + 1] >= 0x58 && b[p + 1] <= 0x5F) {
             regs[8 + b[p + 1] - 0x58] = rd64(sp);
             sp += 8;
             p += 2;
@@ -150,16 +169,20 @@ inline bool unwind_epilog(const Image& img, std::uint64_t pc, const PeFunctionRa
             break;
         }
     }
-    const bool ret = b[p] == 0xC3 || b[p] == 0xC2 || (b[p] == 0xF3 && b[p + 1] == 0xC3);
+    if (p >= avail) {
+        return false;
+    }
+    const bool ret = b[p] == 0xC3 || (b[p] == 0xC2 && p + 3 <= avail) ||
+                     (p + 2 <= avail && b[p] == 0xF3 && b[p + 1] == 0xC3);
     bool jmp_out = false;
-    if (b[p] == 0xE9) {
+    if (b[p] == 0xE9 && p + 5 <= avail) {
         std::int32_t rel = 0;
         std::memcpy(&rel, b + p + 1, 4);
         const std::uint64_t target = pc + p + 5 + static_cast<std::uint64_t>(static_cast<std::int64_t>(rel));
         jmp_out = target < img.base + fn.begin || target >= img.base + fn.end;
-    } else if (b[p] == 0xFF && b[p + 1] == 0x25) {
+    } else if (p + 2 <= avail && b[p] == 0xFF && b[p + 1] == 0x25) {
         jmp_out = true;  // jmp [rip + disp]: an import or a tail call
-    } else if (b[p] == 0x48 && b[p + 1] == 0xFF && (b[p + 2] & 0x38) == 0x20) {
+    } else if (p + 3 <= avail && b[p] == 0x48 && b[p + 1] == 0xFF && (b[p + 2] & 0x38) == 0x20) {
         jmp_out = true;  // rex.w jmp r/m64
     }
     if (!ret && !jmp_out) {
@@ -322,6 +345,10 @@ inline Result virtual_unwind(const Image& img, CpuState& ctx, std::uint8_t handl
             continue;
         }
         if ((flags & handler_mask & (kFlagExceptionHandler | kFlagTerminationHandler)) != 0) {
+            if (ui + after + 4 > img.size) {
+                r.error = "truncated UNWIND_INFO handler";
+                return r;
+            }
             std::uint32_t h = 0;
             std::memcpy(&h, u + after, 4);
             handler_rva = h;

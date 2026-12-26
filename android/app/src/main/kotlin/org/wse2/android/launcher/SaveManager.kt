@@ -261,7 +261,26 @@ object SaveManager {
             } catch (_: Throwable) {
             }
         }
-        return parseHeaderBytes(file.readBytes())
+        val headerBytes = readHeaderBytes(file)
+            ?: return SaveHeaderInfo(valid = false, error = "Could not read savegame header.")
+        return parseHeaderBytes(headerBytes)
+    }
+
+    private const val MAX_HEADER_READ_BYTES = 12 + 4 + 4096 + 4 + 4096 + 8
+
+    internal fun readHeaderBytes(file: File): ByteArray? = try {
+        file.inputStream().use { input ->
+            val buf = ByteArray(MAX_HEADER_READ_BYTES)
+            var offset = 0
+            while (offset < buf.size) {
+                val n = input.read(buf, offset, buf.size - offset)
+                if (n < 0) break
+                offset += n
+            }
+            if (offset == buf.size) buf else buf.copyOf(offset)
+        }
+    } catch (_: Throwable) {
+        null
     }
 
     internal fun parseHeaderBytes(bytes: ByteArray): SaveHeaderInfo {
@@ -494,6 +513,7 @@ object SaveManager {
      * `<mirrorTree>/WSE2_Saves/<Module>/<slot>.sav`. Safe to run on a background thread.
      */
     fun syncSavesToMirror(context: Context, filesDir: File, mirrorTreeUri: Uri): Pair<Int, String> {
+        UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
         val user = UserStorage.userDir(filesDir)
         val wse2Docs = File(user, "Documents/Mount&Blade Warband WSE2")
         if (!wse2Docs.isDirectory) return 0 to AppLanguage.getString(context, R.string.saves_mirror_no_saves)
@@ -537,7 +557,11 @@ object SaveManager {
                 val stamp = "${sav.length()}:${sav.lastModified()}"
                 if (prefs.getString(key, null) == stamp) continue
                 val existingId = existingDocs[sav.name.lowercase()] ?: ""
-                val written = bridge.writeDocument(modDocId, existingId, sav.name, sav.readBytes())
+                val written = try {
+                    bridge.writeDocument(modDocId, existingId, sav.name, sav.readBytes())
+                } catch (_: Throwable) {
+                    null
+                }
                 if (written != null) {
                     prefs.edit().putString(key, stamp).apply()
                     ++synced

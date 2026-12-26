@@ -220,7 +220,7 @@ public:
     // `ShowCursor` visibility transitions, and advances the touch tap state machine on Present.
     RecompInputHub* input_hub = nullptr;
 
-    [[nodiscard]] std::uint64_t frames() const noexcept { return frames_; }
+    [[nodiscard]] std::uint64_t frames() const noexcept { return frames_.load(std::memory_order_relaxed); }
     // Locks of static buffers whose copy had been dropped (each read back from the GPU), and
     // those the backend could not read back (filled with zeros).
     [[nodiscard]] std::uint64_t buffer_refills() const noexcept { return buffer_refills_.load(std::memory_order_relaxed); }
@@ -321,7 +321,7 @@ private:
         // D3DXCreateTextureFromFileInMemoryEx(dev, data, size, w, h, mips, usage, fmt, pool, filter, mipfilter, key, info, pal, ppTex)
         dx("D3DXCreateTextureFromFileInMemoryEx", [this](CpuState& s) {
             const std::uint64_t data = win64_arg(s, 1);
-            const auto size = static_cast<std::size_t>(win64_arg(s, 2));
+            const auto size = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 2)));
             std::vector<std::uint8_t> bytes;
             if (data != 0) {
                 bytes.assign(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(data)),
@@ -468,7 +468,8 @@ private:
         Kind kind = Kind::d3d;
         int variant = 0;  // DirectInput: 0 = A, 1 = W
         int di_kind = 0;  // DirectInputDevice: 0 = unknown, 1 = keyboard, 2 = mouse
-        std::uint32_t refs = 1;
+        std::atomic<std::uint32_t> refs{1};
+        bool freed = false;                              // guarded by `m_`; prevents double-free on extra Release
         Desc desc;
         std::vector<std::size_t> sizes;                  // per level (x6 faces for a cube) or the buffer
         std::vector<std::vector<std::uint8_t>> memory;   // allocated on first lock (`bytes`)
@@ -571,6 +572,37 @@ private:
         const std::string s = crt_detail::guest_string(p);
         return std::vector<std::uint8_t>(s.begin(), s.end());
     }
+    // Walks a D3D9 shader token stream from its version token to the end token (opcode 0xFFFF),
+    // skipping comment chunks (0xFFFE) and instruction operand words so embedded 0x0000FFFFU
+    // payloads (CTAB/PRES comments, defi/def operands) never truncate the shader.
+    static std::size_t shader_bytecode_words(std::uint64_t p) {
+        if (p == 0U) return 0U;
+        constexpr std::size_t kMaxWords = 1U << 16;
+        const std::uint32_t ver = crt_detail::get<std::uint32_t>(p);
+        const std::uint32_t major = (ver >> 8) & 0xFFU;
+        if ((ver & 0xFFFE0000U) != 0xFFFE0000U || major < 2U) {
+            std::size_t n = 1U;
+            while (n < kMaxWords && crt_detail::get<std::uint32_t>(p + 4U * (n - 1U)) != 0x0000FFFFU) ++n;
+            return n;
+        }
+        std::size_t i = 1U;
+        while (i < kMaxWords) {
+            const std::uint32_t tok = crt_detail::get<std::uint32_t>(p + 4U * i);
+            ++i;
+            const std::uint32_t op = tok & 0xFFFFU;
+            if (op == 0xFFFFU) return i;
+            if (op == 0xFFFEU) {
+                const std::size_t cwords = static_cast<std::size_t>((tok >> 16) & 0x7FFFU);
+                if (cwords >= kMaxWords - i) return kMaxWords;
+                i += cwords;
+            } else {
+                const std::size_t len = static_cast<std::size_t>((tok >> 24) & 0xFU);
+                if (len >= kMaxWords - i) return kMaxWords;
+                i += len;
+            }
+        }
+        return kMaxWords;
+    }
     void capture_data(d3dcap::Call& c, Obj* o) {
         using d3dcap::Data;
         const std::string& m = c.method;
@@ -605,9 +637,7 @@ private:
                 while (n < 64 && crt_detail::get<std::uint16_t>(a[0] + 8 * n) != 0xFF) ++n;
                 arg(0, guest_bytes(a[0], 8 * (n + 1)));
             } else if ((m == "CreateVertexShader" || m == "CreatePixelShader") && a[0] != 0) {
-                std::size_t n = 1;  // tokens up to and with the end token
-                while (n < (1U << 16) && (crt_detail::get<std::uint32_t>(a[0] + 4 * (n - 1)) != 0x0000FFFFU)) ++n;
-                arg(0, guest_bytes(a[0], 4 * n));
+                arg(0, guest_bytes(a[0], 4U * shader_bytecode_words(a[0])));
             } else if (m == "CreateDevice" || m == "Reset") {
                 arg(m == "Reset" ? 0 : 4, guest_bytes(a[m == "Reset" ? 0 : 4], 64));  // D3DPRESENT_PARAMETERS
             }
@@ -647,11 +677,13 @@ private:
             }
         } else if ((c.iface == "IDirect3DVertexBuffer9" || c.iface == "IDirect3DIndexBuffer9") && o != nullptr) {
             if (m == "Lock") {
+                const std::lock_guard<std::mutex> lock(m_);
                 capture_.locks[c.self] = {static_cast<std::uint32_t>(a[0]), static_cast<std::uint32_t>(a[1])};
             } else if (m == "Unlock") {
                 // Only what changed since this buffer's last unlock: the game locks a 2.5 MB dynamic
                 // buffer whole every frame and rewrites a small part of it (2026-11-22).
-                std::vector<std::uint8_t>* mem = bytes(*o, 0);
+                const std::lock_guard<std::mutex> lock(m_);
+                std::vector<std::uint8_t>* mem = bytes_locked(*o, 0);
                 if (mem != nullptr) {
                     std::vector<std::uint8_t>& old = capture_.shadow[c.self];
                     if (old.size() != mem->size()) old.assign(mem->size(), 0);
@@ -984,7 +1016,7 @@ private:
         return kD3dOk;
     }
     void add_ref(std::uint64_t addr) {
-        if (Obj* o = obj(addr)) ++o->refs;
+        if (Obj* o = obj(addr)) o->refs.fetch_add(1U, std::memory_order_relaxed);
     }
     // Hands `addr` out through `out` with a reference, as Get* methods do.
     static void put_ref(D3d9& self, std::uint64_t out, std::uint64_t addr) {
@@ -1013,8 +1045,19 @@ private:
             const std::uint32_t face = static_cast<std::uint32_t>(index / std::max<std::uint32_t>(1U, p->desc.levels));
             backend->create_surface(s, d.width, d.height, p->desc.format, p->desc.usage, parent, face, level);
         }
-        const std::lock_guard<std::mutex> lock(m_);
-        p->children[index] = s;
+        std::uint64_t winner = s;
+        bool won = false;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            const auto [it, inserted] = p->children.emplace(index, s);
+            won = inserted;
+            winner = it->second;
+        }
+        if (!won) {
+            if (backend != nullptr) backend->destroy_surface(s);
+            so->refs.store(0U, std::memory_order_release);
+            return winner;
+        }
         return s;
     }
     // Static vertex/index buffers the game has not locked for `kColdBufferFrames`: the shim's copy
@@ -1023,13 +1066,14 @@ private:
     static constexpr std::uint64_t kColdBufferFrames = 300U;
     void drop_cold_buffer_copies() {
         if (backend == nullptr || on_call || !backend->can_read_buffers()) return;
+        const std::uint64_t now_frame = frames_.load(std::memory_order_relaxed);
         const std::lock_guard<std::mutex> lock(m_);
         for (auto& [addr, op] : objs_) {
             (void)addr;
             Obj& o = *op;
             if ((o.kind != Kind::vbuffer && o.kind != Kind::ibuffer) || (o.desc.usage & 0x200U) != 0U ||
-                o.locked || o.cpu_dropped || o.memory.empty() || o.memory[0].capacity() == 0U ||
-                frames_ - o.unlock_frame < kColdBufferFrames) {
+                o.locked || o.cpu_dropped || o.freed || o.memory.empty() || o.memory[0].capacity() == 0U ||
+                now_frame <= o.unlock_frame || now_frame - o.unlock_frame < kColdBufferFrames) {
                 continue;
             }
             std::vector<std::uint8_t>().swap(o.memory[0]);
@@ -1037,9 +1081,8 @@ private:
         }
     }
     // A Lock of a buffer whose copy was dropped: its bytes back from the backend (zeros if it
-    // cannot, counted, so the report shows it).
-    void refill_buffer_copy(Obj& o, std::uint64_t self, std::vector<std::uint8_t>& mem) {
-        o.cpu_dropped = false;
+    // cannot, counted, so the report shows it). Caller clears `o.cpu_dropped` under `m_`.
+    void refill_buffer_copy(std::uint64_t self, std::vector<std::uint8_t>& mem) {
         buffer_refills_.fetch_add(1U, std::memory_order_relaxed);
         std::vector<std::uint8_t> got;
         if (backend != nullptr && backend->read_buffer(self, got)) {
@@ -1050,11 +1093,15 @@ private:
     }
 
     // Memory entry `i` of `o`, allocated on first use (a texture's levels cost memory only once locked).
-    std::vector<std::uint8_t>* bytes(Obj& o, std::size_t i) {
-        const std::lock_guard<std::mutex> lock(m_);
+    // Caller must hold `m_`.
+    static std::vector<std::uint8_t>* bytes_locked(Obj& o, std::size_t i) {
         if (i >= o.sizes.size()) return nullptr;
         if (o.memory[i].size() != o.sizes[i]) o.memory[i].assign(o.sizes[i], 0);
         return &o.memory[i];
+    }
+    std::vector<std::uint8_t>* bytes(Obj& o, std::size_t i) {
+        const std::lock_guard<std::mutex> lock(m_);
+        return bytes_locked(o, i);
     }
     std::vector<std::uint8_t>* surface_memory(Obj& o) {
         if (o.child) {
@@ -1460,16 +1507,25 @@ private:
                     win64_return(s, ok ? 0 : kENoInterface);
                 };
             } else if (name == "AddRef") {
-                m = [](CpuState& s, Obj& o, std::uint64_t) { win64_return(s, ++o.refs); };
+                m = [](CpuState& s, Obj& o, std::uint64_t) { win64_return(s, o.refs.fetch_add(1U, std::memory_order_relaxed) + 1U); };
             } else if (name == "Release") {
                 m = [this](CpuState& s, Obj& o, std::uint64_t self) {
-                    const std::uint32_t left = o.refs > 0 ? --o.refs : 0;
+                    std::uint32_t prev = o.refs.load(std::memory_order_acquire);
+                    std::uint32_t left = 0U;
+                    while (prev > 0U) {
+                        if (o.refs.compare_exchange_weak(prev, prev - 1U, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                            left = prev - 1U;
+                            break;
+                        }
+                    }
                     bool sweep_now = false;
-                    if (left == 0 && freeable(o)) {
+                    if (left == 0U && freeable(o)) {
                         const std::lock_guard<std::mutex> lock(m_);
-                        if (released_.insert(self).second) ++released_since_sweep_;
-                        sweep_now = released_since_sweep_ >= kSweepReleasedAt &&
-                                    present_thread_ == std::this_thread::get_id();
+                        if (!o.freed && o.refs.load(std::memory_order_acquire) == 0U) {
+                            if (released_.insert(self).second) ++released_since_sweep_;
+                            sweep_now = released_since_sweep_ >= kSweepReleasedAt &&
+                                        present_thread_ == std::this_thread::get_id();
+                        }
                     }
                     // A reload with no Present between (WSE2 reloads every texture when a graphics
                     // setting changes) would otherwise keep the old set alive next to the new one.
@@ -1538,7 +1594,7 @@ private:
             // Drop released state blocks (refs == 0) so they do not permanently pin textures/buffers.
             for (auto it = st->state_blocks.begin(); it != st->state_blocks.end();) {
                 const Obj* sbo = obj(it->first);
-                if (sbo == nullptr || sbo->refs == 0) {
+                if (sbo == nullptr || sbo->refs.load(std::memory_order_acquire) == 0U) {
                     it = st->state_blocks.erase(it);
                 } else {
                     ops(it->second);
@@ -1549,7 +1605,9 @@ private:
         const std::lock_guard<std::mutex> lock(m_);
         for (const auto& [addr, o] : objs_) {
             (void)addr;
-            if (o->fx && o->refs > 0) for (std::uint64_t t : o->fx->textures) b.insert(t);
+            if (o->fx && o->refs.load(std::memory_order_acquire) > 0U) {
+                for (std::uint64_t t : o->fx->textures) b.insert(t);
+            }
         }
         b.erase(0);
         return b;
@@ -1565,36 +1623,45 @@ private:
         const std::set<std::uint64_t> bound = bound_objects();
         for (const std::uint64_t addr : cands) {
             Obj* o = obj(addr);
-            const bool revived = o == nullptr || o->refs > 0;  // AddRef'd again since
-            if (!revived) {
-                bool busy = bound.count(addr) != 0;
+            bool should_free = false;
+            std::vector<std::uint64_t> child_ids;
+            {
+                const std::lock_guard<std::mutex> lock(m_);
+                if (o == nullptr || o->freed || o->refs.load(std::memory_order_acquire) > 0U) {
+                    released_.erase(addr);
+                    continue;
+                }
+                bool busy = bound.count(addr) != 0 || o->locked;
                 for (const auto& [i, c] : o->children) {
                     (void)i;
                     const Obj* co = obj(c);
-                    if (bound.count(c) != 0 || (co != nullptr && co->refs > 1)) busy = true;  // 1: the parent's own
+                    if (bound.count(c) != 0 || (co != nullptr && co->refs.load(std::memory_order_acquire) > 1U)) {
+                        busy = true;  // 1: the parent's own
+                    }
                 }
                 if (busy) continue;
-            }
-            {
-                const std::lock_guard<std::mutex> lock(m_);
                 released_.erase(addr);
+                o->freed = true;
+                child_ids.reserve(o->children.size());
+                for (const auto& [i, c] : o->children) {
+                    (void)i;
+                    child_ids.push_back(c);
+                }
+                for (auto& mem : o->memory) std::vector<std::uint8_t>().swap(mem);
+                capture_.shadow.erase(addr);
+                capture_.locks.erase(addr);
+                ++freed_;
+                should_free = true;
             }
-            if (!revived) free_object(addr, *o);
+            if (should_free) free_object_backend(addr, *o, child_ids);
         }
     }
-    void free_object(std::uint64_t addr, Obj& o) {
+    void free_object_backend(std::uint64_t addr, const Obj& o, const std::vector<std::uint64_t>& child_ids) {
         if (backend != nullptr) {
-            for (const auto& [i, c] : o.children) { (void)i; backend->destroy_surface(c); }
+            for (const std::uint64_t c : child_ids) backend->destroy_surface(c);
             if (o.kind == Kind::vbuffer || o.kind == Kind::ibuffer) backend->destroy_buffer(addr);
             else if (o.kind == Kind::surface) backend->destroy_surface(addr);
             else backend->destroy_texture(addr);
-        }
-        {
-            const std::lock_guard<std::mutex> lock(m_);
-            for (auto& m : o.memory) std::vector<std::uint8_t>().swap(m);
-            capture_.shadow.erase(addr);
-            capture_.locks.erase(addr);
-            ++freed_;
         }
         if (on_fx_note) {
             const std::lock_guard<std::mutex> lock(fx_note_m_);
@@ -1617,26 +1684,27 @@ private:
     void build_vtables();
 
     void handle_present() {
-        if ((frames_ & 63U) == 0U) drop_cold_buffer_copies();
-        ++frames_;
+        const std::uint64_t cur_frame = frames_.load(std::memory_order_relaxed);
+        if ((cur_frame & 63U) == 0U) drop_cold_buffer_copies();
+        const std::uint64_t f = frames_.fetch_add(1U, std::memory_order_relaxed) + 1U;
         {
             const std::lock_guard<std::mutex> lock(m_);
             present_thread_ = std::this_thread::get_id();
         }
         if (backend != nullptr) {
-            if (on_present_rgba && (!should_readback || should_readback(frames_))) {
+            if (on_present_rgba && (!should_readback || should_readback(f))) {
                 std::uint32_t w = 0, h = 0;
                 if (backend->present(&present_rb_rgba_, &w, &h) && !present_rb_rgba_.empty()) {
-                    on_present_rgba(frames_, present_rb_rgba_, w, h);
+                    on_present_rgba(f, present_rb_rgba_, w, h);
                 }
             } else {
                 (void)backend->present();
             }
         }
         sweep_released();
-        if (on_after_present) on_after_present(frames_);
+        if (on_after_present) on_after_present(f);
         if (input_hub != nullptr) input_hub->tick_frame();
-        if (on_present) on_present(frames_);
+        if (on_present) on_present(f);
     }
 
     Runtime& rt_;
@@ -1761,7 +1829,7 @@ private:
     // `first_call`'s lock-free cache: addresses of names already reported (0: free slot).
     static constexpr std::size_t kSeenFastSlots = 512;
     std::array<std::atomic<std::uintptr_t>, kSeenFastSlots> seen_fast_{};
-    std::uint64_t frames_ = 0;
+    std::atomic<std::uint64_t> frames_{0};
     std::atomic<std::uint64_t> buffer_refills_{0}, buffer_refill_failures_{0};
     std::uint64_t next_handle_ = 0x7E000000;
     std::uint64_t next_effect_shader_ = 0xE000000000000000ULL;
@@ -1941,7 +2009,7 @@ inline void D3d9::build_vtables() {
              ret(s, 0);
          }},
         {"ShowCursor", [this, ret](CpuState& s, Obj&, std::uint64_t) {
-             const bool show = (win64_arg(s, 1) != 0);
+             const bool show = (static_cast<std::uint32_t>(win64_arg(s, 1)) != 0U);
              const bool prev = (input_hub != nullptr) ? input_hub->cursor_visible() : true;
              if (input_hub != nullptr) input_hub->on_show_cursor(show);
              ret(s, prev ? 1U : 0U);
@@ -2038,12 +2106,14 @@ inline void D3d9::build_vtables() {
         {"CreateOffscreenPlainSurface", [this, ret](CpuState& s, Obj&, std::uint64_t self) { ret(s, plain_surface(s, self, 5, 0)); }},
         // GetRenderTargetData(render target, system-memory surface): the target's texels, row by
         // row into the destination's pitch (WSE2's sky cube probes read their faces back).
-        {"GetRenderTargetData", [this, ret](CpuState& s, Obj&, std::uint64_t) {
+        {"GetRenderTargetData", [this, ret](CpuState& s, Obj& o, std::uint64_t) {
+             std::uint64_t src = win64_arg(s, 1);
              Obj* dst = obj(win64_arg(s, 2));
              if (dst == nullptr) return ret(s, kD3dErrInvalidCall);
+             if (o.dev_state != nullptr && src == o.dev_state->backbuffer) src = 0U;
              std::vector<std::uint8_t> px;
              std::uint32_t w = 0, h = 0;
-             if (backend != nullptr && backend->read_surface(win64_arg(s, 1), px, w, h) && w != 0U && h != 0U) {
+             if (backend != nullptr && backend->read_surface(src, px, w, h) && w != 0U && h != 0U) {
                  if (std::vector<std::uint8_t>* mem = surface_memory(*dst); mem != nullptr && !mem->empty()) {
                      const std::size_t src_pitch = px.size() / h;
                      const std::size_t dst_pitch = pitch_of(dst->desc.format, dst->desc.width);
@@ -2078,8 +2148,9 @@ inline void D3d9::build_vtables() {
         {"GetRenderTarget", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
              DeviceState* st = dev(self);
              const std::uint64_t rt = st->draw.render_target != 0 ? st->draw.render_target : st->backbuffer;
-             put_ref(*this, win64_arg(s, 2), win64_arg(s, 1) == 0 ? rt : 0);
-             ret(s, win64_arg(s, 1) == 0 ? 0 : kD3dErrNotAvailable);
+             const bool rt0 = static_cast<std::uint32_t>(win64_arg(s, 1)) == 0U;
+             put_ref(*this, win64_arg(s, 2), rt0 ? rt : 0);
+             ret(s, rt0 ? 0 : kD3dErrNotAvailable);
          }},
         {"GetDepthStencilSurface", [this, ret](CpuState& s, Obj&, std::uint64_t self) {
              DeviceState* st = dev(self);
@@ -2092,7 +2163,7 @@ inline void D3d9::build_vtables() {
         {"SetRenderTarget", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetRenderTarget"); }
              DeviceState* st = o.dev_state;
-             if (win64_arg(s, 1) == 0) {
+             if (static_cast<std::uint32_t>(win64_arg(s, 1)) == 0U) {
                  const std::uint64_t surf = win64_arg(s, 2);
                  if (surf == 0) return ret(s, kD3dErrInvalidCall);  // render target 0 cannot be NULL
                  st->draw.render_target = (surf == st->backbuffer) ? 0 : surf;
@@ -2251,8 +2322,8 @@ inline void D3d9::build_vtables() {
         {"SetVertexShaderConstantF", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantF"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1))) * 4U;
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3))) * 4U;
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.vs_const.c;
              if (p != 0 && reg < dst.size()) {
@@ -2265,8 +2336,8 @@ inline void D3d9::build_vtables() {
         {"SetPixelShaderConstantF", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantF"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1))) * 4U;
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3))) * 4U;
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.ps_const.c;
              if (p != 0 && reg < dst.size()) {
@@ -2279,8 +2350,8 @@ inline void D3d9::build_vtables() {
         {"SetVertexShaderConstantI", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantI"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1))) * 4U;
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3))) * 4U;
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.vs_const.i;
              if (p != 0 && reg < dst.size()) {
@@ -2293,8 +2364,8 @@ inline void D3d9::build_vtables() {
         {"SetPixelShaderConstantI", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantI"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1)) * 4U;
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3)) * 4U;
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1))) * 4U;
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3))) * 4U;
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.ps_const.i;
              if (p != 0 && reg < dst.size()) {
@@ -2307,8 +2378,8 @@ inline void D3d9::build_vtables() {
         {"SetVertexShaderConstantB", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetVertexShaderConstantB"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1));
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3));
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1)));
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3)));
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.vs_const.b;
              if (p != 0) {
@@ -2322,8 +2393,8 @@ inline void D3d9::build_vtables() {
         {"SetPixelShaderConstantB", [this, ret, seen = false](CpuState& s, Obj& o, std::uint64_t) mutable {
              if (!seen) { seen = true; first_call("IDirect3DDevice9::SetPixelShaderConstantB"); }
              const std::uint64_t p = win64_arg(s, 2);
-             const auto reg = static_cast<std::size_t>(win64_arg(s, 1));
-             const auto cnt = static_cast<std::size_t>(win64_arg(s, 3));
+             const auto reg = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 1)));
+             const auto cnt = static_cast<std::size_t>(static_cast<std::uint32_t>(win64_arg(s, 3)));
              D3d9DrawState& draw = o.dev_state->draw;
              auto& dst = draw.ps_const.b;
              if (p != 0) {
@@ -2353,10 +2424,9 @@ inline void D3d9::build_vtables() {
              const std::uint64_t p = win64_arg(s, 1), out = win64_arg(s, 2);
              const std::uint32_t hr = out_object(out, Kind::vshader, {}, self);
              if (hr == kD3dOk && backend != nullptr && p != 0) {
-                 std::size_t n = 1;
-                 while (n < (1U << 16) && crt_detail::get<std::uint32_t>(p + 4 * (n - 1)) != 0x0000FFFFU) ++n;
+                 const std::size_t n = shader_bytecode_words(p);
                  const auto* b = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p));
-                 backend->create_shader(crt_detail::get<std::uint64_t>(out), false, std::span<const std::uint8_t>(b, n * 4));
+                 backend->create_shader(crt_detail::get<std::uint64_t>(out), false, std::span<const std::uint8_t>(b, n * 4U));
              }
              ret(s, hr);
          }},
@@ -2364,10 +2434,9 @@ inline void D3d9::build_vtables() {
              const std::uint64_t p = win64_arg(s, 1), out = win64_arg(s, 2);
              const std::uint32_t hr = out_object(out, Kind::pshader, {}, self);
              if (hr == kD3dOk && backend != nullptr && p != 0) {
-                 std::size_t n = 1;
-                 while (n < (1U << 16) && crt_detail::get<std::uint32_t>(p + 4 * (n - 1)) != 0x0000FFFFU) ++n;
+                 const std::size_t n = shader_bytecode_words(p);
                  const auto* b = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(p));
-                 backend->create_shader(crt_detail::get<std::uint64_t>(out), true, std::span<const std::uint8_t>(b, n * 4));
+                 backend->create_shader(crt_detail::get<std::uint64_t>(out), true, std::span<const std::uint8_t>(b, n * 4U));
              }
              ret(s, hr);
          }},
@@ -2662,37 +2731,65 @@ inline void D3d9::build_vtables() {
 
     // Ends a VB/IB lock: flushes the direct map, or sends the locked range of the CPU copy.
     auto finish_buffer_lock = [this](Obj& o, std::uint64_t self) {
-        o.locked = false;
-        o.lock_depth = 0;
-        const bool readonly = (o.lock_flags & 0x10U) != 0U;  // D3DLOCK_READONLY
-        if (o.lock_direct) {
-            o.lock_direct = false;
+        bool was_direct = false;
+        std::uint32_t lock_off = 0U, lock_sz = 0U, lock_fl = 0U;
+        std::vector<std::uint8_t>* mem = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            if (!o.locked) return;
+            was_direct = o.lock_direct;
+            lock_off = o.lock_offset;
+            lock_sz = o.lock_size;
+            lock_fl = o.lock_flags;
+            if (was_direct) {
+                o.locked = false;
+                o.lock_depth = 0;
+                o.lock_direct = false;
+                if ((lock_fl & 0x10U) == 0U) o.cpu_stale = true;
+            } else if (backend != nullptr && (lock_fl & 0x10U) == 0U) {
+                // Keep o.locked true while backend->update_buffer reads from mem so
+                // drop_cold_buffer_copies / sweep_released cannot swap out o.memory[0].
+                mem = bytes_locked(o, 0);
+            } else {
+                o.locked = false;
+                o.lock_depth = 0;
+            }
+        }
+        const bool readonly = (lock_fl & 0x10U) != 0U;  // D3DLOCK_READONLY
+        if (was_direct) {
             if (backend != nullptr) {
-                backend->unlock_buffer(self, o.lock_offset, o.lock_size, o.lock_flags);
+                backend->unlock_buffer(self, lock_off, lock_sz, lock_fl);
             }
             if (!readonly) {
-                o.cpu_stale = true;
                 unlock_direct_.fetch_add(1U, std::memory_order_relaxed);
-                if (o.lock_size == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
-                if ((o.lock_flags & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
-                if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
+                if (lock_sz == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
+                if ((lock_fl & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
+                if ((lock_fl & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
             }
         } else if (backend != nullptr && !readonly) {
-            o.unlock_frame = frames_;
-            if (std::vector<std::uint8_t>* mem = bytes(o, 0); mem != nullptr && !mem->empty()) {
+            std::size_t cnt = 0U;
+            if (mem != nullptr && !mem->empty()) {
                 // The locked range only (a DISCARD no longer sends the whole buffer:
                 // the game rewrites a small part of a 2.5 MB buffer per lock).
-                const std::size_t off = std::min<std::size_t>(o.lock_offset, mem->size());
-                const std::size_t cnt = (o.lock_size == 0U) ? (mem->size() - off)
-                                                            : std::min<std::size_t>(o.lock_size, mem->size() - off);
+                const std::size_t off = std::min<std::size_t>(lock_off, mem->size());
+                cnt = (lock_sz == 0U) ? (mem->size() - off)
+                                      : std::min<std::size_t>(lock_sz, mem->size() - off);
                 if (cnt != 0U) {
                     backend->update_buffer(self, static_cast<std::uint32_t>(off),
-                                           std::span<const std::uint8_t>(mem->data() + off, cnt), o.lock_flags);
+                                           std::span<const std::uint8_t>(mem->data() + off, cnt), lock_fl);
                 }
+            }
+            {
+                const std::lock_guard<std::mutex> lock(m_);
+                o.unlock_frame = frames_.load(std::memory_order_relaxed);
+                o.locked = false;
+                o.lock_depth = 0;
+            }
+            if (mem != nullptr && !mem->empty()) {
                 unlock_bytes_.fetch_add(cnt, std::memory_order_relaxed);
-                if (o.lock_size == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
-                if ((o.lock_flags & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
-                if ((o.lock_flags & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
+                if (lock_sz == 0U) unlock_whole_.fetch_add(1U, std::memory_order_relaxed);
+                if ((lock_fl & 0x2000U) != 0U) unlock_discard_.fetch_add(1U, std::memory_order_relaxed);
+                if ((lock_fl & 0x1000U) != 0U) unlock_nooverwrite_.fetch_add(1U, std::memory_order_relaxed);
             }
         }
     };
@@ -2711,25 +2808,30 @@ inline void D3d9::build_vtables() {
                  // Nested Lock (D3D9 allows it): a CPU-path lock widens to cover both ranges and is
                  // sent once on the last Unlock; a direct map is finished first, then locked anew.
                  std::uint32_t outer_depth = 0U;
-                 if (o.locked) {
-                     if (!o.lock_direct) {
-                         std::vector<std::uint8_t>* cur = bytes(o, 0);
-                         if (cur == nullptr || (off >= cur->size() && !cur->empty())) return ret(s, kD3dErrInvalidCall);
-                         const std::size_t total = cur->size();
-                         const std::size_t end1 = (o.lock_size == 0U) ? total : std::min<std::size_t>(total, std::size_t{o.lock_offset} + o.lock_size);
-                         const std::size_t end2 = (sz == 0U) ? total : std::min<std::size_t>(total, std::size_t{off} + sz);
-                         const std::uint32_t lo = std::min(o.lock_offset, off);
-                         o.lock_offset = lo;
-                         o.lock_size = static_cast<std::uint32_t>(std::max(end1, end2) - lo);
-                         if ((fl & 0x10U) == 0U) o.lock_flags &= ~0x10U;  // any write lock makes it a write
-                         ++o.lock_depth;
-                         crt_detail::put<std::uint64_t>(win64_arg(s, 3), static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(cur->data() + off)));
-                         return ret(s, 0);
+                 bool finish_direct_outer = false;
+                 {
+                     const std::lock_guard<std::mutex> lock(m_);
+                     if (o.locked) {
+                         if (!o.lock_direct) {
+                             std::vector<std::uint8_t>* cur = bytes_locked(o, 0);
+                             if (cur == nullptr || (off >= cur->size() && !cur->empty())) return ret(s, kD3dErrInvalidCall);
+                             const std::size_t total = cur->size();
+                             const std::size_t end1 = (o.lock_size == 0U) ? total : std::min<std::size_t>(total, std::size_t{o.lock_offset} + o.lock_size);
+                             const std::size_t end2 = (sz == 0U) ? total : std::min<std::size_t>(total, std::size_t{off} + sz);
+                             const std::uint32_t lo = std::min(o.lock_offset, off);
+                             o.lock_offset = lo;
+                             o.lock_size = static_cast<std::uint32_t>(std::max(end1, end2) - lo);
+                             if ((fl & 0x10U) == 0U) o.lock_flags &= ~0x10U;  // any write lock makes it a write
+                             ++o.lock_depth;
+                             crt_detail::put<std::uint64_t>(win64_arg(s, 3), static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(cur->data() + off)));
+                             return ret(s, 0);
+                         }
+                         if (o.desc.size > 0U && off >= o.desc.size) return ret(s, kD3dErrInvalidCall);
+                         outer_depth = o.lock_depth;
+                         finish_direct_outer = true;
                      }
-                     if (o.desc.size > 0U && off >= o.desc.size) return ret(s, kD3dErrInvalidCall);
-                     outer_depth = o.lock_depth;
-                     finish_buffer_lock(o, self);
                  }
+                 if (finish_direct_outer) finish_buffer_lock(o, self);
                  // Direct-map dynamic locks straight into the backend's GPU-visible buffer so
                  // whole-buffer DISCARD locks (size=0 on 2-6 MB VBs) write only the active vertices
                  // once instead of copying the whole buffer on Unlock (and READONLY locks read the
@@ -2738,50 +2840,62 @@ inline void D3d9::build_vtables() {
                      o.desc.size > 0U && off < o.desc.size) {
                      const std::uint32_t clamped_sz = (sz == 0U) ? 0U : std::min<std::uint32_t>(sz, o.desc.size - off);
                      if (void* mapped = backend->lock_buffer(self, off, clamped_sz, fl); mapped != nullptr) {
-                         o.lock_offset = off;
-                         o.lock_size = clamped_sz;
-                         o.lock_flags = fl;
-                         o.locked = true;
-                         o.lock_direct = true;
-                         o.lock_depth = outer_depth + 1U;
+                         {
+                             const std::lock_guard<std::mutex> lock(m_);
+                             o.lock_offset = off;
+                             o.lock_size = clamped_sz;
+                             o.lock_flags = fl;
+                             o.locked = true;
+                             o.lock_direct = true;
+                             o.lock_depth = outer_depth + 1U;
+                         }
                          crt_detail::put<std::uint64_t>(win64_arg(s, 3),
                                                         static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mapped)));
                          return ret(s, 0);
                      }
                  }
+                 std::vector<std::uint8_t>* mem = nullptr;
+                 bool need_refill = false;
+                 bool need_refresh = false;
                  {
-                     // Marked used under the lock first: `drop_cold_buffer_copies` (presenting
-                     // thread) cannot free the copy between here and the pointer handed out.
+                     // Hold `m_` while allocating the CPU copy and marking `o.locked = true` so
+                     // `drop_cold_buffer_copies` (presenting thread) cannot free it before Unlock.
                      const std::lock_guard<std::mutex> lock(m_);
-                     o.unlock_frame = frames_;
+                     mem = bytes_locked(o, 0);
+                     if (mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
+                     need_refill = o.cpu_dropped;
+                     o.cpu_dropped = false;
+                     need_refresh = o.cpu_stale;
+                     o.unlock_frame = frames_.load(std::memory_order_relaxed);
+                     o.lock_offset = off;
+                     o.lock_size = sz;
+                     o.lock_flags = fl;
+                     o.locked = true;
+                     o.lock_direct = false;
+                     o.lock_depth = outer_depth + 1U;
                  }
-                 std::vector<std::uint8_t>* mem = bytes(o, 0);
-                 if (mem == nullptr || (off >= mem->size() && !mem->empty())) return ret(s, kD3dErrInvalidCall);
-                 if (o.cpu_dropped) refill_buffer_copy(o, self, *mem);
-                 o.unlock_frame = frames_;
+                 if (need_refill) refill_buffer_copy(self, *mem);
                  // Earlier direct-mapped writes live only in the GPU copy: refresh ours from it.
-                 if (o.cpu_stale && backend != nullptr && !mem->empty()) {
+                 if (need_refresh && backend != nullptr && !mem->empty()) {
                      if (const void* gpu = backend->lock_buffer(self, 0U, 0U, 0x10U); gpu != nullptr) {
                          std::memcpy(mem->data(), gpu, mem->size());
                          backend->unlock_buffer(self, 0U, 0U, 0x10U);
+                         const std::lock_guard<std::mutex> lock(m_);
                          o.cpu_stale = false;
                      }
                  }
-                 o.lock_offset = off;
-                 o.lock_size = sz;
-                 o.lock_flags = fl;
-                 o.locked = true;
-                 o.lock_direct = false;
-                 o.lock_depth = outer_depth + 1U;
                  crt_detail::put<std::uint64_t>(win64_arg(s, 3), static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mem->data() + off)));
                  ret(s, 0);
              }},
             {"Unlock", [ret, unlock_full, finish_buffer_lock, this](CpuState& s, Obj& o, std::uint64_t self) {
                  first_call(unlock_full);
-                 if (!o.locked) return ret(s, 0);
-                 if (o.lock_depth > 1U) {
-                     --o.lock_depth;
-                     return ret(s, 0);
+                 {
+                     const std::lock_guard<std::mutex> lock(m_);
+                     if (!o.locked) return ret(s, 0);
+                     if (o.lock_depth > 1U) {
+                         --o.lock_depth;
+                         return ret(s, 0);
+                     }
                  }
                  finish_buffer_lock(o, self);
                  ret(s, 0);

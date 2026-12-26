@@ -532,6 +532,14 @@ fun VisualGamepadPanel(
         } else if (selectedButton != null && pickingTarget == null) {
             val btn = selectedButton!!
             val boundAction = contextActions.firstOrNull { bindings.buttonFor(it) == btn }
+            val boundMod = if (padContext == PadContext.BATTLE) {
+                bindings.customBinds.firstOrNull { cb ->
+                    val ch = cb.chord
+                    ch != null && !ch.isCombo && ch.first == btn
+                }
+            } else {
+                null
+            }
             val comboActionLabels = contextActions
                 .mapNotNull { act ->
                     val ch = bindings.chordFor(act)
@@ -542,7 +550,7 @@ fun VisualGamepadPanel(
             val comboModLabels = if (padContext == PadContext.BATTLE) {
                 bindings.customBinds.mapNotNull { cb ->
                     val ch = cb.chord
-                    if (ch != null && btn in ch.buttons) {
+                    if (ch != null && ch.isCombo && btn in ch.buttons) {
                         "${ch.glyph(glyphStyle)} → ${cb.def.displayTitle}"
                     } else null
                 }
@@ -570,10 +578,13 @@ fun VisualGamepadPanel(
                                 color = colors.primary
                             )
                             Text(
-                                text = if (boundAction != null) {
-                                    stringResource(R.string.pad_visual_currently_bound, stringResource(boundAction.labelRes))
-                                } else {
-                                    stringResource(R.string.pad_visual_unbound, contextName)
+                                text = when {
+                                    boundAction != null ->
+                                        stringResource(R.string.pad_visual_currently_bound, stringResource(boundAction.labelRes))
+                                    boundMod != null ->
+                                        stringResource(R.string.pad_visual_currently_bound, boundMod.def.displayTitle)
+                                    else ->
+                                        stringResource(R.string.pad_visual_unbound, contextName)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
@@ -589,10 +600,15 @@ fun VisualGamepadPanel(
                                 )
                             }
                         }
-                        if (boundAction != null) {
+                        if (boundAction != null || boundMod != null) {
                             WseTextButton(
                                 text = stringResource(R.string.pad_visual_clear_button),
-                                onClick = { onBindingsChange(bindings.assign(boundAction, null)) }
+                                onClick = {
+                                    when {
+                                        boundAction != null -> onBindingsChange(bindings.assign(boundAction, null))
+                                        boundMod != null -> onBindingsChange(bindings.assignModChord(boundMod.def, null))
+                                    }
+                                }
                             )
                         }
                         WseTextButton(text = stringResource(R.string.common_done), onClick = { selectedButton = null })

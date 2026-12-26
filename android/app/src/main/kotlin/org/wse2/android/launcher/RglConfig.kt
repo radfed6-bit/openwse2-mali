@@ -509,8 +509,14 @@ object RglConfigCodec {
     // (such as WSE2 1.1.5.8's Windows default 1, DXVK 2 = 2, or DXVK 3 = 3), rewrite it to 0 so
     // the game never attempts DXVK on the phone.
     fun toIni(state: RglConfigState): RglIni {
-        val before = fromIni(state.ini)
         var ini = state.ini
+        for ((sectionKey, value) in state.presetWrites) {
+            val dot = sectionKey.indexOf('.')
+            if (dot > 0 && dot + 1 < sectionKey.length) {
+                ini = ini.with(sectionKey.substring(0, dot), sectionKey.substring(dot + 1), value)
+            }
+        }
+        val before = fromIni(ini)
         for (key in KEYS) {
             if (key.changed(state, before)) ini = key.write(ini, state)
         }
@@ -520,10 +526,6 @@ object RglConfigCodec {
             if (rawBackend.trim() != formatted) {
                 ini = ini.with("Graphics", "iRenderBackend", formatted)
             }
-        }
-        for ((sectionKey, value) in state.presetWrites) {
-            val dot = sectionKey.indexOf('.')
-            ini = ini.with(sectionKey.substring(0, dot), sectionKey.substring(dot + 1), value)
         }
         return ini
     }
@@ -658,12 +660,22 @@ internal object RglConfigStore {
         }
     }
 
-    private fun captureActiveIntoOwner(filesDir: File) {
-        val owner = try {
-            activeOwnerFile(filesDir).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim().orEmpty()
+    private fun readActiveOwner(filesDir: File): String = try {
+        activeOwnerFile(filesDir).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim().orEmpty()
+    } catch (_: Throwable) {
+        ""
+    }
+
+    private fun clearActiveOwner(filesDir: File) {
+        try {
+            val f = activeOwnerFile(filesDir)
+            if (f.exists()) f.delete()
         } catch (_: Throwable) {
-            ""
         }
+    }
+
+    private fun captureActiveIntoOwner(filesDir: File) {
+        val owner = readActiveOwner(filesDir)
         if (owner.isNotEmpty()) captureActiveConfigForModule(filesDir, owner)
     }
 
@@ -682,12 +694,20 @@ internal object RglConfigStore {
         return resetFile(configFile(filesDir))
     }
 
-    /** Resets only [moduleName]'s `rgl_config.ini` and clears the active copy so WSE2 writes fresh defaults. */
+    /**
+     * Resets only [moduleName]'s `rgl_config.ini`. Clears WSE2's active copy only when it belongs
+     * to [moduleName] (or has no recorded owner), so resetting another module never wipes the
+     * currently active module's config.
+     */
     fun resetForModule(filesDir: File, moduleName: String): Boolean {
         UserStorage.migrateLegacyUserDirIfNeeded(filesDir)
         val ok = resetFile(moduleConfigFile(filesDir, moduleName))
-        val active = configFile(filesDir)
-        if (active.exists()) active.delete()
+        val owner = readActiveOwner(filesDir)
+        if (owner.isEmpty() || owner.equals(moduleName, ignoreCase = true)) {
+            val active = configFile(filesDir)
+            if (active.exists()) active.delete()
+            if (owner.isNotEmpty()) clearActiveOwner(filesDir)
+        }
         return ok
     }
 

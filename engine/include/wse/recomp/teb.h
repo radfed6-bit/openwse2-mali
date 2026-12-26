@@ -91,6 +91,22 @@ template <class T>
 void put(std::uint64_t va, T v) noexcept {
     std::memcpy(reinterpret_cast<void*>(va), &v, sizeof(T));
 }
+inline std::uint64_t atomic_get_u64(std::uint64_t va) noexcept {
+    auto* p = reinterpret_cast<const std::uint64_t*>(static_cast<std::uintptr_t>(va));
+#if defined(_MSC_VER) && !defined(__clang__)
+    return static_cast<std::uint64_t>(*reinterpret_cast<const volatile std::uint64_t*>(p));
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+inline void atomic_put_u64(std::uint64_t va, std::uint64_t v) noexcept {
+    auto* p = reinterpret_cast<std::uint64_t*>(static_cast<std::uintptr_t>(va));
+#if defined(_MSC_VER) && !defined(__clang__)
+    *reinterpret_cast<volatile std::uint64_t*>(p) = v;
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
 }  // namespace detail
 
 // One guest thread's environment (owned by `Process`).
@@ -102,6 +118,7 @@ struct GuestThread {
     detail::Block tls_block;   // static TLS: template + zero fill
     detail::Block tls_array;   // ThreadLocalStoragePointer[] (one module: index 0)
     detail::Block tls_expansion;  // TlsExpansionSlots, allocated on the first set of a slot >= 64
+    std::atomic<std::uint64_t> tls_expansion_va{0};  // published VA of `tls_expansion` (acquire/release)
     // R3 threads (`threads.h`): `TerminateThread` from another thread sets these; the thread
     // exits the next time it calls an import, waits or sleeps.
     std::atomic<bool> terminate_requested{false};
@@ -276,19 +293,26 @@ private:
         return current(s);
     }
 
-    // TLS slot `i` of thread `t` (expansion slots allocated when `create`).
-    static std::uint64_t tls_slot_va(GuestThread& t, std::uint32_t i, bool create) {
+    // TLS slot `i` of thread `t` (expansion slots allocated under `mutex_` when `create`).
+    std::uint64_t tls_slot_va(GuestThread& t, std::uint32_t i, bool create) {
         if (i < kTlsMinimumAvailable) {
             return t.teb + tebo::tls_slots + 8ULL * i;
         }
-        if (!t.tls_expansion) {
+        std::uint64_t exp = t.tls_expansion_va.load(std::memory_order_acquire);
+        if (exp == 0) {
             if (!create) {
                 return 0;
             }
-            t.tls_expansion = detail::zeroed(8ULL * kTlsExpansionSlots, 16);
-            detail::put<std::uint64_t>(t.teb + tebo::tls_expansion, detail::va(t.tls_expansion));
+            std::lock_guard<std::mutex> lock(mutex_);
+            exp = t.tls_expansion_va.load(std::memory_order_relaxed);
+            if (exp == 0) {
+                t.tls_expansion = detail::zeroed(8ULL * kTlsExpansionSlots, 16);
+                exp = detail::va(t.tls_expansion);
+                detail::atomic_put_u64(t.teb + tebo::tls_expansion, exp);
+                t.tls_expansion_va.store(exp, std::memory_order_release);
+            }
         }
-        return detail::va(t.tls_expansion) + 8ULL * (i - kTlsMinimumAvailable);
+        return exp + 8ULL * (i - kTlsMinimumAvailable);
     }
 
     void tls_alloc(CpuState& s) {
@@ -299,7 +323,7 @@ private:
                 // A new slot reads as null on every thread.
                 for (const auto& t : threads_) {
                     if (const std::uint64_t at = tls_slot_va(*t, i, false)) {
-                        detail::put<std::uint64_t>(at, 0);
+                        detail::atomic_put_u64(at, 0);
                     }
                 }
                 win64_return(s, i);
@@ -322,7 +346,7 @@ private:
         tls_used_[i] = false;
         for (const auto& t : threads_) {
             if (const std::uint64_t at = tls_slot_va(*t, i, false)) {
-                detail::put<std::uint64_t>(at, 0);
+                detail::atomic_put_u64(at, 0);
             }
         }
         win64_return(s, 1);
@@ -340,7 +364,7 @@ private:
         }
         const std::uint64_t at = tls_slot_va(*t, i, false);
         set_last_error(*t, 0);  // TlsGetValue clears the last error when it succeeds
-        win64_return(s, at == 0 ? 0 : detail::get<std::uint64_t>(at));
+        win64_return(s, at == 0 ? 0 : detail::atomic_get_u64(at));
     }
 
     void tls_set(CpuState& s) {
@@ -353,7 +377,7 @@ private:
             fail_invalid(s);
             return;
         }
-        detail::put<std::uint64_t>(tls_slot_va(*t, i, true), win64_arg(s, 1));
+        detail::atomic_put_u64(tls_slot_va(*t, i, true), win64_arg(s, 1));
         win64_return(s, 1);
     }
 

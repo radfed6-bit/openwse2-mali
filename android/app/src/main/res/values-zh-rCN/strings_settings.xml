@@ -166,4 +166,30 @@
     <string name="settings_metric_keys_in_file">文件中共 %1$d 项</string>
     <string name="settings_metric_none_yet">暂无</string>
     <string name="settings_reset_module_button">重置此剧本的设置</string>
+
+    <string name="settings_menu_format_direct">直接点击</string>
+    <string name="settings_menu_format_direct_desc">原生方式：直接点击屏幕上的游戏菜单小行</string>
+    <string name="settings_menu_format_panel">面板列表</string>
+    <string name="settings_menu_format_panel_desc">适用于 B 菜单、投票和战场命令的大号可滚动移动列表</string>
+    <string name="settings_menu_format_preview">按住预览</string>
+    <string name="settings_menu_format_preview_desc">在菜单项附近按住滑动并显示顶部大横幅预览，向侧边滑动可取消</string>
+    <string name="settings_menu_format_radial">轮盘菜单</string>
+    <string name="settings_menu_format_radial_desc">根据当前菜单实时生成的大号触控轮盘（点击或拖动选择）</string>
+    <string name="settings_menu_format_title">游戏内 B 菜单与命令样式</string>
+    <string name="settings_mp_auto_client_port">自动选择客户端 UDP 端口</string>
+    <string name="settings_mp_auto_client_port_supporting">推荐在移动网络和 Wi-Fi NAT 环境下开启</string>
+    <string name="settings_mp_cdkeys_hint">输入您自己的正版序列号（仅本地保存在 NTUSER.DAT 中，用于战团及 DLC 多人服务器验证）。</string>
+    <string name="settings_mp_fastdl">FastDL 地图下载</string>
+    <string name="settings_mp_fastdl_supporting">允许服务器通过 HTTP/HTTPS 下载自定义地图</string>
+    <string name="settings_mp_key_nw">拿破仑战争 DLC 序列号</string>
+    <string name="settings_mp_key_vc">维京征服 DLC 序列号</string>
+    <string name="settings_mp_key_warband">骑马与砍杀：战团 序列号</string>
+    <string name="settings_mp_keys_saved">序列号已保存到注册表</string>
+    <string name="settings_mp_network_subtitle_default">HTTPS 主服务器、FastDL 与正版序列号</string>
+    <string name="settings_mp_network_subtitle_keys">HTTPS 主服务器、FastDL 与序列号（已保存 %1$d 个）</string>
+    <string name="settings_mp_network_title">联机网络与序列号</string>
+    <string name="settings_mp_save_keys_button">保存序列号</string>
+    <string name="settings_mp_secure_master">安全主服务器 (HTTPS)</string>
+    <string name="settings_mp_secure_master_supporting">查询 TaleWorlds 服务器列表时使用 HTTPS</string>
+    <string name="settings_section_multiplayer">多人联机与网络</string>
 </resources>

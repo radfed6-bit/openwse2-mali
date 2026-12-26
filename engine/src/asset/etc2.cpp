@@ -102,9 +102,10 @@ bool bc23_all_opaque(const DdsImageView& view, std::uint32_t first_mip, std::str
                         continue;
                     }
                     // BC3: two endpoints and a 3-bit index per texel into their 8-entry palette.
+                    // Note: do NOT short-circuit `a0 == 255 && a1 == 255` — when `a0 <= a1`,
+                    // BC3 uses the 6-value mode where index 6 decodes to 0 (transparent).
                     const std::uint32_t a0 = blk[0];
                     const std::uint32_t a1 = blk[1];
-                    if (a0 == 255U && a1 == 255U) continue;
                     std::uint32_t pal[8];
                     pal[0] = a0;
                     pal[1] = a1;

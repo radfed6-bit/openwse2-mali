@@ -12,6 +12,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import org.wse2.android.launcher.R4Native
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Runs the Phase 5 R4 startup run (docs/RECOMP_PLAN.md "R4 design", "Phone run") in its own
 // process (`android:process=":recomp"` in the manifest). The run maps the translated game at
@@ -20,6 +21,9 @@ import org.wse2.android.launcher.R4Native
 // binding die and reads the report the run wrote. Only a setup error is replied to.
 class R4StartupService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    internal val runStarted = AtomicBoolean(false)
+
     private val incoming = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             if (msg.what != MSG_RUN) {
@@ -27,6 +31,9 @@ class R4StartupService : Service() {
                 return
             }
             val replyTo = msg.replyTo ?: return
+            if (!runStarted.compareAndSet(false, true)) {
+                return
+            }
             val args = Bundle(msg.data)
             // Translation takes minutes and the run never returns: keep it off the main thread. The
             // translation workers and guest threads are created from this thread and inherit its
@@ -41,9 +48,11 @@ class R4StartupService : Service() {
     override fun onBind(intent: Intent?): IBinder = incoming.binder
 
     override fun onUnbind(intent: Intent?): Boolean {
-        // The launcher stopped waiting: end the run with this process.
+        // The launcher stopped waiting: end the run with this process after returning to AMS.
         stopSelf()
-        Process.killProcess(Process.myPid())
+        mainHandler.post {
+            Process.killProcess(Process.myPid())
+        }
         return false
     }
 

@@ -22,6 +22,7 @@
 #include "wse/recomp/cpu_state.h"
 #include "wse/recomp/game_build.h"
 #include "wse/recomp/runtime.h"
+#include "wse/recomp/seh.h"
 
 #pragma STDC FP_CONTRACT OFF
 
@@ -318,6 +319,10 @@ inline void ai_collect_possible_targets_fn(CpuState* s) {
     const game_build::Build& b = game_build::current();
     GuestPartyCalls calls{s, &b};
     const std::uint64_t entry_rsp = s->gpr[4];
+    CpuState caller = *s;
+    caller.rip = party_detail::ld64(entry_rsp);
+    caller.gpr[4] = entry_rsp + 8U;
+    const seh::Exceptions::HostFrame frame(caller);
     ai_collect_possible_targets(calls, b, s->gpr[1], s->gpr[2], s->gpr[8], s->gpr[9], entry_rsp);
     if (calls.stop()) return;
     win64_return(*s, s->gpr[0]);

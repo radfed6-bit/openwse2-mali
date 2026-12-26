@@ -3587,6 +3587,49 @@ void test_etc2_transcode_and_texture_cache() {
                "etc2: DXT3 RGB PSNR >= 30 dB and EAC alpha within +-16");
     }
 
+    // 5b. DXT5/BC3 cutout block with a0 == 255 && a1 == 255 (6-value mode where index 6 == 0).
+    // Regression: `bc23_all_opaque` must NOT treat a0==255 && a1==255 as unconditionally opaque.
+    {
+        wse::io::BinaryWriter w;
+        write_dds_header(w, 4U, 4U, 0x1007U, 1U, 0x4U, dds_detail::fourcc('D', 'X', 'T', '5'),
+                         0U, 0U, 0U, 0U, 0U, 0x1000U);
+        // Alpha block: a0=255, a1=255, texel 0 uses index 6 (transparent = 0), texels 1..15 use index 7 (255).
+        std::uint64_t idx_bits = 6ULL;
+        for (int i = 1; i < 16; ++i) idx_bits |= (7ULL << (3 * i));
+        w.write_byte(255U);
+        w.write_byte(255U);
+        for (int b = 0; b < 6; ++b) w.write_byte(static_cast<std::uint8_t>((idx_bits >> (8 * b)) & 0xFFU));
+        // Solid white RGB565 color block (c0 = 0xFFFF, c1 = 0xFFFF, indices = 0).
+        w.write_byte(0xFFU); w.write_byte(0xFFU); w.write_byte(0xFFU); w.write_byte(0xFFU);
+        w.write_byte(0U); w.write_byte(0U); w.write_byte(0U); w.write_byte(0U);
+
+        DdsImageView view;
+        expect(parse_dds(w.bytes(), view), "etc2: parse BC3 a0=255 a1=255 cutout");
+        Image img;
+        expect(transcode_dds(view, 0U, img) && img.format == Format::rgba8,
+               "etc2: BC3 a0=255 a1=255 with index 6 keeps Format::rgba8 (not misclassified opaque)");
+        const auto dec_rgba = etc2_ref::decode_level_rgba8(img.data[0], img.format);
+        expect(dec_rgba.size() == 64U && dec_rgba[3] <= 16U && dec_rgba[7] >= 239U,
+               "etc2: BC3 a0=255 a1=255 index-6 texel decodes transparent and index-7 opaque");
+    }
+    {
+        wse::io::BinaryWriter w;
+        write_dds_header(w, 4U, 4U, 0x1007U, 1U, 0x4U, dds_detail::fourcc('D', 'X', 'T', '5'),
+                         0U, 0U, 0U, 0U, 0U, 0x1000U);
+        // Alpha block: a0=255, a1=255, all 16 texels use index 0 or 7 -> genuinely opaque.
+        w.write_byte(255U);
+        w.write_byte(255U);
+        for (int b = 0; b < 6; ++b) w.write_byte(0U);
+        w.write_byte(0xFFU); w.write_byte(0xFFU); w.write_byte(0xFFU); w.write_byte(0xFFU);
+        w.write_byte(0U); w.write_byte(0U); w.write_byte(0U); w.write_byte(0U);
+
+        DdsImageView view;
+        expect(parse_dds(w.bytes(), view), "etc2: parse BC3 a0=255 a1=255 all-opaque");
+        Image img;
+        expect(transcode_dds(view, 0U, img) && img.format == Format::rgb8,
+               "etc2: BC3 a0=255 a1=255 with only opaque indices still chooses Format::rgb8");
+    }
+
     // 6. Uncompressed A8R8G8B8 with 2x2 and 1x1 mips -> rgba8, PSNR >= 30 dB, alpha <= 16.
     {
         wse::io::BinaryWriter w;

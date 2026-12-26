@@ -138,4 +138,25 @@ class CapturedPointerTrackerTest {
         assertTrue(CapturedPointerTracker.isMouseKeySource(InputDevice.SOURCE_MOUSE_RELATIVE))
         assertFalse(CapturedPointerTracker.isMouseKeySource(InputDevice.SOURCE_KEYBOARD))
     }
+
+    @Test
+    fun actionCancelReleasesAllHardwareAndSyntheticButtons() {
+        val tracker = CapturedPointerTracker()
+        tracker.resolveEffectiveButtonState(MotionEvent.ACTION_DOWN, 0, 0)
+        tracker.resolveEffectiveButtonState(
+            MotionEvent.ACTION_BUTTON_PRESS,
+            0,
+            MotionEvent.BUTTON_SECONDARY
+        )
+        assertTrue(tracker.syntheticButtonsMask != 0)
+
+        val afterCancel = tracker.resolveEffectiveButtonState(
+            actionMasked = MotionEvent.ACTION_CANCEL,
+            buttonState = MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY,
+            actionButton = 0
+        )
+        assertEquals(0, afterCancel)
+        assertEquals(0, tracker.syntheticButtonsMask)
+        assertFalse(tracker.syntheticLmb)
+    }
 }

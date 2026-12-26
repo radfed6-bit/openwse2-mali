@@ -15,10 +15,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
@@ -119,11 +121,18 @@ class WseLauncherActivity : ComponentActivity() {
         viewModel.importDriverPackage(driverUri)
     }
 
-    // Phase 5 R5a/R8: when the live Vulkan activity exits, refresh storage, auto-sync saves to
-    // the SAF mirror (if configured), and show the report if needed.
+    // Phase 5 R5a/R8: when the live Vulkan activity exits, sync FPS overlay preference, refresh
+    // storage, auto-sync saves to the SAF mirror (if configured), and show the report if needed.
     private val recompVulkanLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { result ->
+        result.data?.let { data ->
+            if (data.hasExtra(RecompGameActivity.EXTRA_SHOW_FPS_OVERLAY)) {
+                viewModel.setShowFpsOverlay(
+                    data.getBooleanExtra(RecompGameActivity.EXTRA_SHOW_FPS_OVERLAY, false)
+                )
+            }
+        }
         viewModel.onRecompActivityReturned()
     }
 
@@ -242,6 +251,7 @@ class WseLauncherActivity : ComponentActivity() {
                 .getInt(STATE_SELECTED_TAB, 0)
                 .coerceIn(0, LauncherTab.entries.lastIndex)
             viewModel.selectTab(LauncherTab.entries[savedTab])
+            pendingFolderPickerAfterAllFiles = savedInstanceState.getBoolean(STATE_PENDING_FOLDER_PICKER, false)
         }
         viewModel.updateMaxDisplayRefreshHz(maxDisplayRefreshHz())
         viewModel.refreshLocalizedStrings()
@@ -272,6 +282,12 @@ class WseLauncherActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        allFilesDialog?.dismiss()
+        allFilesDialog = null
+        super.onDestroy()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applySystemBars()
@@ -292,31 +308,36 @@ class WseLauncherActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_SELECTED_TAB, viewModel.selectedTab.value.ordinal)
+        outState.putBoolean(STATE_PENDING_FOLDER_PICKER, pendingFolderPickerAfterAllFiles)
     }
 
     // "All files access": with it the game folder is read as plain files (WseSafBridge), much
     // faster than through the storage provider. Asked with a short explanation before the folder
     // picker, and once at start for a folder picked before; the game works without it as well.
-    private var afterAllFilesAccess: (() -> Unit)? = null
+    private var pendingFolderPickerAfterAllFiles = false
+    private var allFilesDialog: AlertDialog? = null
 
     private val allFilesAccessLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        val next = afterAllFilesAccess
-        afterAllFilesAccess = null
-        next?.invoke()
+        val openFolder = pendingFolderPickerAfterAllFiles
+        pendingFolderPickerAfterAllFiles = false
+        if (openFolder) {
+            openWarbandFolderPickerNow()
+        }
     }
 
-    private fun askAllFilesAccess(then: () -> Unit) {
+    private fun askAllFilesAccess(openFolderAfter: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || WseSafBridge.hasAllFilesAccess()) {
-            then()
+            if (openFolderAfter) openWarbandFolderPickerNow()
             return
         }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        allFilesDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(R.string.all_files_title)
             .setMessage(R.string.all_files_text)
             .setPositiveButton(R.string.all_files_open) { _, _ ->
-                afterAllFilesAccess = then
+                pendingFolderPickerAfterAllFiles = openFolderAfter
                 val intent = Intent(
                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:$packageName")
@@ -327,14 +348,23 @@ class WseLauncherActivity : ComponentActivity() {
                     try {
                         allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                     } catch (_: Throwable) {
-                        afterAllFilesAccess = null
-                        then()
+                        pendingFolderPickerAfterAllFiles = false
+                        if (openFolderAfter) openWarbandFolderPickerNow()
                     }
                 }
             }
-            .setNegativeButton(R.string.all_files_not_now) { _, _ -> then() }
-            .setOnCancelListener { then() }
-            .show()
+            .setNegativeButton(R.string.all_files_not_now) { _, _ ->
+                if (openFolderAfter) openWarbandFolderPickerNow()
+            }
+            .setOnCancelListener {
+                if (openFolderAfter) openWarbandFolderPickerNow()
+            }
+            .create()
+        dialog.setOnDismissListener {
+            if (allFilesDialog === dialog) allFilesDialog = null
+        }
+        allFilesDialog = dialog
+        dialog.show()
     }
 
     private fun askAllFilesAccessOnceForPickedFolder() {
@@ -342,14 +372,22 @@ class WseLauncherActivity : ComponentActivity() {
         if (prefs.getBoolean(PREF_ALL_FILES_ASKED, false) || WseSafBridge.hasAllFilesAccess()) return
         if (viewModel.installFolder.value.treeUri == null) return
         prefs.edit().putBoolean(PREF_ALL_FILES_ASKED, true).apply()
-        askAllFilesAccess {}
+        askAllFilesAccess(openFolderAfter = false)
+    }
+
+    private fun launchPickerSafely(launcher: ActivityResultLauncher<Intent>, intent: Intent) {
+        try {
+            launcher.launch(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(this, getString(R.string.ingame_toast_picker_failed), Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openWarbandFolderPicker() {
         if (viewModel.scanState.value.inProgress) {
             return
         }
-        askAllFilesAccess { openWarbandFolderPickerNow() }
+        askAllFilesAccess(openFolderAfter = true)
     }
 
     private fun openWarbandFolderPickerNow() {
@@ -361,7 +399,7 @@ class WseLauncherActivity : ComponentActivity() {
                     Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
         }
-        pickTreeLauncher.launch(intent)
+        launchPickerSafely(pickTreeLauncher, intent)
     }
 
     private fun openDriverPackagePicker() {
@@ -373,7 +411,7 @@ class WseLauncherActivity : ComponentActivity() {
                 arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
             )
         }
-        pickDriverLauncher.launch(intent)
+        launchPickerSafely(pickDriverLauncher, intent)
     }
 
     private fun launchWseActivity(event: LauncherEvent.LaunchGame) {
@@ -420,7 +458,7 @@ class WseLauncherActivity : ComponentActivity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
-        importSaveLauncher.launch(intent)
+        launchPickerSafely(importSaveLauncher, intent)
     }
 
     private fun openExportSavePicker(suggestedName: String) {
@@ -429,7 +467,7 @@ class WseLauncherActivity : ComponentActivity() {
             type = "application/octet-stream"
             putExtra(Intent.EXTRA_TITLE, suggestedName)
         }
-        exportSaveLauncher.launch(intent)
+        launchPickerSafely(exportSaveLauncher, intent)
     }
 
     private fun openImportCharacterPicker() {
@@ -438,7 +476,7 @@ class WseLauncherActivity : ComponentActivity() {
             type = "text/plain"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
         }
-        importCharacterLauncher.launch(intent)
+        launchPickerSafely(importCharacterLauncher, intent)
     }
 
     private fun openExportCharacterPicker(suggestedName: String) {
@@ -447,7 +485,7 @@ class WseLauncherActivity : ComponentActivity() {
             type = "text/plain"
             putExtra(Intent.EXTRA_TITLE, suggestedName)
         }
-        exportCharacterLauncher.launch(intent)
+        launchPickerSafely(exportCharacterLauncher, intent)
     }
 
     private fun openSaveMirrorPicker() {
@@ -459,7 +497,7 @@ class WseLauncherActivity : ComponentActivity() {
                     Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
         }
-        pickSaveMirrorLauncher.launch(intent)
+        launchPickerSafely(pickSaveMirrorLauncher, intent)
     }
 
     private fun openButtonIconPicker() {
@@ -467,7 +505,7 @@ class WseLauncherActivity : ComponentActivity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
         }
-        pickButtonIconLauncher.launch(intent)
+        launchPickerSafely(pickButtonIconLauncher, intent)
     }
 
     // The launcher asks for the screen's fastest mode at its current size (120 Hz on the reference
@@ -502,6 +540,7 @@ class WseLauncherActivity : ComponentActivity() {
 
     companion object {
         private const val STATE_SELECTED_TAB = "wse2.state.SELECTED_TAB"
+        private const val STATE_PENDING_FOLDER_PICKER = "wse2.state.PENDING_FOLDER_PICKER"
         private const val PREFS_ALL_FILES = "wse2_all_files"
         private const val PREF_ALL_FILES_ASKED = "asked"
 

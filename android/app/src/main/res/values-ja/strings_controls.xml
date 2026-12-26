@@ -282,4 +282,31 @@
     <string name="kbd_visual_native_note">USB・Bluetoothの物理キーボードはPCと同様にネイティブ動作します（スキャンコード、キーリピート、修飾キー、国際配列、5ボタンマウス対応）。Shift+Esc（または F11）でこのアプリのメニューを開き、ゲーム内キーは Warband の Options → Controls でいつでも変更できます。</string>
     <string name="kbd_visual_section_bindings">既定のPCキー (%1$s)</string>
     <string name="kbd_visual_typing_auto_note">物理キーボードが接続されていると自動で検出され、オンスクリーンキーボードが邪魔になりません。</string>
+
+    <string name="controls_add_button">+ ボタンを追加</string>
+    <string name="controls_add_dialog_confirm">追加</string>
+    <string name="controls_add_dialog_title">カスタムボタンを追加</string>
+    <string name="controls_canvas_tip">ドラッグで移動 · タップで編集</string>
+    <string name="controls_custom_buttons_count">カスタムボタン: %1$d</string>
+    <string name="controls_custom_change_key">キーを変更</string>
+    <string name="controls_custom_delete_button">ボタンを削除</string>
+    <string name="controls_custom_icon_text">ボタンに文字表示</string>
+    <string name="controls_custom_key_cat_fn">F1–F12</string>
+    <string name="controls_custom_key_cat_letters">A–Z</string>
+    <string name="controls_custom_key_cat_numbers">0–9</string>
+    <string name="controls_custom_key_cat_special">矢印・その他</string>
+    <string name="controls_custom_key_label">PCキー</string>
+    <string name="controls_custom_key_summary">割り当てキー: %1$s · %2$s</string>
+    <string name="controls_custom_mode_hold">長押し</string>
+    <string name="controls_custom_mode_toggle">切替</string>
+    <string name="controls_custom_modifiers">修飾キー</string>
+    <string name="controls_custom_press_mode">押下動作</string>
+    <string name="controls_wheel_bayonet">銃剣</string>
+    <string name="controls_wheel_fire_will">各個射撃</string>
+    <string name="controls_wheel_hold_fire">射撃止め</string>
+    <string name="controls_wheel_sheath">納刀</string>
+    <string name="controls_wheel_volley">一斉射撃</string>
+    <string name="icon_chat_all">全体チャット (T)</string>
+    <string name="icon_chat_local">ローカル (O)</string>
+    <string name="icon_chat_team">チーム (Y)</string>
 </resources>
