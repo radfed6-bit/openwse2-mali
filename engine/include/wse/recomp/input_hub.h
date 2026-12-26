@@ -183,7 +183,11 @@ inline std::int32_t top_open_window(const std::uint8_t* game_screen) noexcept {
     if ((begin_raw >> 56U) != (end_raw >> 56U)) return -1;
     const std::uint64_t begin = begin_raw & 0x00FFFFFFFFFFFFFFULL;
     const std::uint64_t end = end_raw & 0x00FFFFFFFFFFFFFFULL;
+#if defined(__aarch64__)
+    constexpr std::uint64_t kMaxCanonicalUserAddr = 0x0010000000000000ULL; // 52-bit ARM64 TTBR0 (covers 48-bit & 52-bit Linux/Android)
+#else
     constexpr std::uint64_t kMaxCanonicalUserAddr = 0x0000800000000000ULL;
+#endif
     if (begin < 0x10000ULL || begin >= kMaxCanonicalUserAddr || end > kMaxCanonicalUserAddr ||
         (begin & (sizeof(std::int32_t) - 1U)) != 0U || end <= begin ||
         ((end - begin) % sizeof(std::int32_t)) != 0U ||
@@ -191,7 +195,7 @@ inline std::int32_t top_open_window(const std::uint8_t* game_screen) noexcept {
         return -1;
     }
     std::int32_t top = -1;
-    std::memcpy(&top, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(end - sizeof(std::int32_t))), sizeof(top));
+    std::memcpy(&top, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(end_raw - sizeof(std::int32_t))), sizeof(top));
     return (top >= 0 && top < kGameScreenWindowCount) ? top : -1;
 }
 
